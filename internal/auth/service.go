@@ -1,0 +1,293 @@
+package auth
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/pairly/fit-backend/internal/config"
+	"github.com/pairly/fit-backend/internal/domain"
+	"github.com/pairly/fit-backend/internal/platform/httpx"
+	"golang.org/x/crypto/bcrypt"
+)
+
+var (
+	ErrUnauthorized = errors.New("unauthorized")
+	ErrBadRequest   = errors.New("bad request")
+	ErrConflict     = errors.New("conflict")
+)
+
+// Service handles authentication business logic.
+type Service struct {
+	repo      AuthRepository
+	jwt       *JWTService
+	cfg       *config.Config
+	faceVerif Verifier
+}
+
+// NewService creates a new auth Service.
+func NewService(repo AuthRepository, jwt *JWTService, cfg *config.Config, faceVerif Verifier) *Service {
+	return &Service{
+		repo:      repo,
+		jwt:       jwt,
+		cfg:       cfg,
+		faceVerif: faceVerif,
+	}
+}
+
+// SignUp registers a new user and returns tokens.
+func (s *Service) SignUp(ctx context.Context, req SignUpRequest) (*AuthResponse, error) {
+	hashed, err := bcrypt.GenerateFromPassword([]byte(req.Password), 12)
+	if err != nil {
+		return nil, fmt.Errorf("hashing password: %w", err)
+	}
+
+	user := &User{
+		ID:             uuid.New(),
+		Email:          req.Email,
+		PasswordHash:   stringPtr(string(hashed)),
+		Role:           string(domain.RoleUser),
+		VerifiedGender: string(domain.GenderUnverified),
+	}
+	if err := s.repo.CreateUser(ctx, user); err != nil {
+		return nil, fmt.Errorf("creating user: %w", err)
+	}
+
+	return s.issueTokens(ctx, user)
+}
+
+// Login authenticates a user and returns tokens.
+func (s *Service) Login(ctx context.Context, req LoginRequest) (*AuthResponse, error) {
+	user, err := s.repo.FindUserByEmail(ctx, req.Email)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, ErrUnauthorized
+		}
+		return nil, fmt.Errorf("finding user: %w", err)
+	}
+
+	if user.PasswordHash == nil || *user.PasswordHash == "" {
+		return nil, ErrUnauthorized
+	}
+
+	if err := bcrypt.CompareHashAndPassword([]byte(*user.PasswordHash), []byte(req.Password)); err != nil {
+		return nil, ErrUnauthorized
+	}
+
+	now := time.Now()
+	user.LastSeenAt = &now
+	if err := s.repo.UpdateUser(ctx, user); err != nil {
+		return nil, fmt.Errorf("updating last_seen_at: %w", err)
+	}
+
+	return s.issueTokens(ctx, user)
+}
+
+// RefreshToken takes a raw refresh token and issues a new pair.
+func (s *Service) RefreshToken(ctx context.Context, rawToken string, ip, ua string) (*AuthResponse, error) {
+	h := sha256Hash(rawToken)
+	tokenRecord, err := s.repo.FindRefreshTokenByHash(ctx, h)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, ErrUnauthorized
+		}
+		return nil, fmt.Errorf("looking up refresh token: %w", err)
+	}
+
+	if tokenRecord.RevokedAt != nil {
+		_ = s.repo.RevokeAllUserTokens(ctx, tokenRecord.UserID)
+		return nil, ErrUnauthorized
+	}
+
+	if tokenRecord.ExpiresAt.Before(time.Now()) {
+		return nil, ErrUnauthorized
+	}
+
+	user, err := s.repo.FindUserByID(ctx, tokenRecord.UserID)
+	if err != nil {
+		return nil, fmt.Errorf("finding user: %w", err)
+	}
+
+	newRaw, newHash, err := GenerateRefreshToken()
+	if err != nil {
+		return nil, fmt.Errorf("generating new refresh token: %w", err)
+	}
+
+	newToken := &RefreshToken{
+		ID:        uuid.New(),
+		UserID:    user.ID,
+		TokenHash: newHash,
+		ExpiresAt: time.Now().Add(s.cfg.JWT.RefreshTTL),
+		IP:        &ip,
+		UserAgent: &ua,
+	}
+	if err := s.repo.CreateRefreshToken(ctx, newToken); err != nil {
+		return nil, fmt.Errorf("creating new refresh token: %w", err)
+	}
+
+	if err := s.repo.RevokeRefreshToken(ctx, tokenRecord.ID, &newToken.ID); err != nil {
+		return nil, fmt.Errorf("revoking old refresh token: %w", err)
+	}
+
+	accessToken, _, err := s.jwt.SignAccessToken(
+		user.ID,
+		domain.Role(user.Role),
+		user.VerifiedGender == string(domain.GenderMale) || user.VerifiedGender == string(domain.GenderFemale),
+		string(domain.TierFree),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("signing access token: %w", err)
+	}
+
+	return &AuthResponse{
+		AccessToken:  accessToken,
+		RefreshToken: newRaw,
+		ExpiresIn:    int64(s.cfg.JWT.AccessTTL.Seconds()),
+		User:         user.ToResponse(),
+	}, nil
+}
+
+// Logout revokes the presented refresh token.
+func (s *Service) Logout(ctx context.Context, rawToken string) error {
+	h := sha256Hash(rawToken)
+	tokenRecord, err := s.repo.FindRefreshTokenByHash(ctx, h)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		return fmt.Errorf("finding refresh token: %w", err)
+	}
+
+	if err := s.repo.RevokeRefreshToken(ctx, tokenRecord.ID, nil); err != nil {
+		return fmt.Errorf("revoking refresh token: %w", err)
+	}
+	return nil
+}
+
+// OAuthLogin handles login via Google or Apple.
+func (s *Service) OAuthLogin(ctx context.Context, provider string, req OAuthRequest) (*AuthResponse, error) {
+	var claims *OAuthClaims
+	var err error
+
+	switch provider {
+	case "google":
+		claims, err = VerifyGoogleToken(ctx, req.IDToken, s.cfg.OAuth.GoogleClientIDs)
+	case "apple":
+		claims, err = VerifyAppleToken(ctx, req.IDToken, s.cfg.OAuth.AppleClientIDs, s.cfg.OAuth.AppleTeamID, s.cfg.OAuth.AppleKeyID, s.cfg.OAuth.ApplePrivateKey)
+	default:
+		return nil, ErrBadRequest
+	}
+	if err != nil {
+		return nil, fmt.Errorf("verifying %s token: %w", provider, err)
+	}
+
+	user, err := s.repo.FindUserByOAuth(ctx, provider, claims.Subject)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			user = &User{
+				ID:             uuid.New(),
+				Email:          claims.Email,
+				OAuthProvider:  &provider,
+				OAuthSubject:   &claims.Subject,
+				Role:           string(domain.RoleUser),
+				VerifiedGender: string(domain.GenderUnverified),
+			}
+			if err := s.repo.CreateUser(ctx, user); err != nil {
+				return nil, fmt.Errorf("creating oauth user: %w", err)
+			}
+		} else {
+			return nil, fmt.Errorf("looking up oauth user: %w", err)
+		}
+	}
+
+	return s.issueTokens(ctx, user)
+}
+
+// VerifyFaceScan verifies a face scan proof and updates the user's gender.
+func (s *Service) VerifyFaceScan(ctx context.Context, userID uuid.UUID, req FaceScanRequest) (*AuthResponse, error) {
+	result, err := s.faceVerif.Verify(ctx, req.Proof)
+	if err != nil {
+		return nil, fmt.Errorf("verifying face scan: %w", err)
+	}
+
+	if err := s.repo.SetVerifiedGender(ctx, userID, string(result.Gender)); err != nil {
+		return nil, fmt.Errorf("setting verified gender: %w", err)
+	}
+
+	user, err := s.repo.FindUserByID(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("finding user: %w", err)
+	}
+
+	accessToken, _, err := s.jwt.SignAccessToken(
+		user.ID,
+		domain.Role(user.Role),
+		true,
+		string(domain.TierFree),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("signing access token: %w", err)
+	}
+
+	return &AuthResponse{
+		AccessToken:  accessToken,
+		RefreshToken: "",
+		ExpiresIn:    int64(s.cfg.JWT.AccessTTL.Seconds()),
+		User:         user.ToResponse(),
+	}, nil
+}
+
+// Me returns the user for the given ID.
+func (s *Service) Me(ctx context.Context, userID uuid.UUID) (*User, error) {
+	user, err := s.repo.FindUserByID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, httpx.ErrNotFound
+		}
+		return nil, fmt.Errorf("finding user: %w", err)
+	}
+	return user, nil
+}
+
+// issueTokens creates a new access + refresh token pair for a user.
+func (s *Service) issueTokens(ctx context.Context, user *User) (*AuthResponse, error) {
+	raw, hash, err := GenerateRefreshToken()
+	if err != nil {
+		return nil, fmt.Errorf("generating refresh token: %w", err)
+	}
+
+	refreshToken := &RefreshToken{
+		ID:        uuid.New(),
+		UserID:    user.ID,
+		TokenHash: hash,
+		ExpiresAt: time.Now().Add(s.cfg.JWT.RefreshTTL),
+	}
+	if err := s.repo.CreateRefreshToken(ctx, refreshToken); err != nil {
+		return nil, fmt.Errorf("storing refresh token: %w", err)
+	}
+
+	genderVerified := user.VerifiedGender == string(domain.GenderMale) || user.VerifiedGender == string(domain.GenderFemale)
+	accessToken, _, err := s.jwt.SignAccessToken(user.ID, domain.Role(user.Role), genderVerified, string(domain.TierFree))
+	if err != nil {
+		return nil, fmt.Errorf("signing access token: %w", err)
+	}
+
+	return &AuthResponse{
+		AccessToken:  accessToken,
+		RefreshToken: raw,
+		ExpiresIn:    int64(s.cfg.JWT.AccessTTL.Seconds()),
+		User:         user.ToResponse(),
+	}, nil
+}
+
+func sha256Hash(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return fmt.Sprintf("%x", h)
+}
+
+func stringPtr(s string) *string {
+	return &s
+}

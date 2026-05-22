@@ -1,0 +1,16 @@
+settings.local.json
+.credentials.json
+backups/
+cache/
+file-history/
+history.jsonl
+ide/
+plans/
+plugins/
+projects/
+sessions/
+shell-snapshots/
+tasks/
+teams/
+todos/
+CLAUDE.local.md

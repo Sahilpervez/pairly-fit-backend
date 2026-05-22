@@ -1,0 +1,2621 @@
+basePath: /api/v1
+definitions:
+  github_com_pairly_fit-backend_internal_platform_httpx.AppError:
+    properties:
+      code:
+        type: string
+      details: {}
+      message:
+        type: string
+    type: object
+  internal_admin.PaginatedReports:
+    properties:
+      limit:
+        type: integer
+      offset:
+        type: integer
+      reports:
+        items:
+          $ref: '#/definitions/internal_admin.ReportListItem'
+        type: array
+      total:
+        type: integer
+    type: object
+  internal_admin.PaginatedUsers:
+    properties:
+      limit:
+        type: integer
+      offset:
+        type: integer
+      total:
+        type: integer
+      users:
+        items:
+          $ref: '#/definitions/internal_admin.UserListItem'
+        type: array
+    type: object
+  internal_admin.ReportListItem:
+    properties:
+      created_at:
+        type: string
+      details:
+        type: string
+      id:
+        type: string
+      reason:
+        type: string
+      reporter_id:
+        type: string
+      status:
+        type: string
+      target_user_id:
+        type: string
+    type: object
+  internal_admin.ResolveReportRequest:
+    properties:
+      status:
+        enum:
+        - reviewed
+        - dismissed
+        type: string
+    required:
+    - status
+    type: object
+  internal_admin.UserListItem:
+    properties:
+      created_at:
+        type: string
+      display_name:
+        type: string
+      email:
+        type: string
+      id:
+        type: string
+      is_banned:
+        type: boolean
+      role:
+        type: string
+      verified_gender:
+        type: string
+    type: object
+  internal_auth.AuthResponse:
+    properties:
+      access_token:
+        type: string
+      expires_in:
+        type: integer
+      refresh_token:
+        type: string
+      user:
+        $ref: '#/definitions/internal_auth.UserResponse'
+    type: object
+  internal_auth.FaceScanRequest:
+    properties:
+      proof:
+        type: string
+      provider:
+        type: string
+    required:
+    - proof
+    - provider
+    type: object
+  internal_auth.LoginRequest:
+    properties:
+      email:
+        type: string
+      password:
+        type: string
+    required:
+    - email
+    - password
+    type: object
+  internal_auth.OAuthRequest:
+    properties:
+      id_token:
+        type: string
+      name:
+        type: string
+    required:
+    - id_token
+    type: object
+  internal_auth.RefreshRequest:
+    properties:
+      refresh_token:
+        type: string
+    required:
+    - refresh_token
+    type: object
+  internal_auth.SignUpRequest:
+    properties:
+      email:
+        type: string
+      password:
+        minLength: 8
+        type: string
+    required:
+    - email
+    - password
+    type: object
+  internal_auth.UserResponse:
+    properties:
+      created_at:
+        type: string
+      email:
+        type: string
+      id:
+        type: string
+      is_premium:
+        type: boolean
+      role:
+        type: string
+      verified_gender:
+        type: string
+    type: object
+  internal_booking.BookingResponse:
+    properties:
+      client_id:
+        type: string
+      created_at:
+        type: string
+      currency:
+        type: string
+      diet_plan_id:
+        type: string
+      duration_minutes:
+        type: integer
+      id:
+        type: string
+      kind:
+        type: string
+      location_address:
+        type: string
+      meeting_url:
+        type: string
+      price_cents:
+        type: integer
+      provider_id:
+        type: string
+      scheduled_at:
+        type: string
+      status:
+        type: string
+    type: object
+  internal_booking.CreateBookingRequest:
+    properties:
+      diet_plan_id:
+        description: required for diet_plan
+        type: string
+      duration_minutes:
+        type: integer
+      kind:
+        enum:
+        - coach_session_online
+        - coach_session_offline
+        - diet_plan
+        type: string
+      location_address:
+        type: string
+      price_cents:
+        description: optional; diet_plan defaults from plan
+        type: integer
+      provider_id:
+        description: ignored for diet_plan (server-derived)
+        type: string
+      scheduled_at:
+        description: RFC3339, trusted as supplied
+        type: string
+    required:
+    - kind
+    type: object
+  internal_booking.MeetingLinkResponse:
+    properties:
+      url:
+        type: string
+    type: object
+  internal_chat.ConversationResponse:
+    properties:
+      id:
+        type: string
+      last_message:
+        $ref: '#/definitions/internal_chat.MessageResponse'
+      last_message_at:
+        type: string
+      match_id:
+        type: string
+      other_user_id:
+        type: string
+    type: object
+  internal_chat.MarkReadRequest:
+    properties:
+      up_to_message_id:
+        type: string
+    required:
+    - up_to_message_id
+    type: object
+  internal_chat.MessageResponse:
+    properties:
+      body:
+        type: string
+      conversation_id:
+        type: string
+      created_at:
+        type: string
+      deleted_at:
+        type: string
+      id:
+        type: string
+      kind:
+        type: string
+      sender_id:
+        type: string
+    type: object
+  internal_chat.SendMessageRequest:
+    properties:
+      body:
+        type: string
+      kind:
+        enum:
+        - text
+        - image
+        - gif
+        type: string
+    required:
+    - body
+    - kind
+    type: object
+  internal_chat.UploadURLResponse:
+    properties:
+      host:
+        type: string
+      key:
+        type: string
+      url:
+        type: string
+    type: object
+  internal_chat.uploadReq:
+    properties:
+      content_type:
+        type: string
+    required:
+    - content_type
+    type: object
+  internal_discovery.BoostRequest:
+    properties:
+      kind:
+        enum:
+        - boost
+        - superboost
+        type: string
+    required:
+    - kind
+    type: object
+  internal_discovery.DiscoveryCard:
+    properties:
+      age:
+        type: integer
+      bio:
+        type: string
+      distance_km:
+        type: number
+      fitness_level:
+        type: string
+      interests:
+        items:
+          type: string
+        type: array
+      is_boosted:
+        type: boolean
+      name:
+        type: string
+      photos:
+        items:
+          type: string
+        type: array
+      user_id:
+        type: string
+    type: object
+  internal_discovery.SwipeRequest:
+    properties:
+      action:
+        enum:
+        - like
+        - pass
+        - superlike
+        type: string
+      target_id:
+        type: string
+    required:
+    - action
+    - target_id
+    type: object
+  internal_discovery.SwipeResponse:
+    properties:
+      match_id:
+        type: string
+      matched:
+        type: boolean
+    type: object
+  internal_event.CreateEventRequest:
+    properties:
+      address:
+        type: string
+      description:
+        type: string
+      kind:
+        enum:
+        - event
+        - partner_request
+        type: string
+      lat:
+        type: number
+      lng:
+        type: number
+      max_participants:
+        type: integer
+      sport:
+        type: string
+      starts_at:
+        type: string
+      title:
+        type: string
+    required:
+    - kind
+    - sport
+    - starts_at
+    - title
+    type: object
+  internal_event.CreateMeetupRequest:
+    properties:
+      attendee_id:
+        type: string
+    required:
+    - attendee_id
+    type: object
+  internal_event.EventResponse:
+    properties:
+      address:
+        type: string
+      description:
+        type: string
+      distance_km:
+        type: number
+      host_id:
+        type: string
+      id:
+        type: string
+      is_joined:
+        type: boolean
+      kind:
+        type: string
+      lat:
+        type: number
+      lng:
+        type: number
+      max_participants:
+        type: integer
+      sport:
+        type: string
+      starts_at:
+        type: string
+      status:
+        type: string
+      title:
+        type: string
+    type: object
+  internal_event.Meetup:
+    properties:
+      attendeeID:
+        type: string
+      createdAt:
+        type: string
+      eventID:
+        type: string
+      hostID:
+        type: string
+      id:
+        type: string
+      qrexpiresAt:
+        type: string
+      qrtoken:
+        type: string
+      verifiedAt:
+        type: string
+    type: object
+  internal_match.MatchListItem:
+    properties:
+      created_at:
+        type: string
+      id:
+        type: string
+      other_user:
+        $ref: '#/definitions/internal_match.OtherUserInfo'
+      user_a_id:
+        type: string
+      user_b_id:
+        type: string
+    type: object
+  internal_match.OtherUserInfo:
+    properties:
+      fitness_level:
+        type: string
+      id:
+        type: string
+      name:
+        type: string
+      photos:
+        items:
+          type: string
+        type: array
+    type: object
+  internal_notification.NotificationResponse:
+    properties:
+      created_at:
+        type: string
+      id:
+        type: string
+      kind:
+        type: string
+      payload:
+        items:
+          type: integer
+        type: array
+      read:
+        type: boolean
+    type: object
+  internal_notification.PushTokenResponse:
+    properties:
+      created_at:
+        type: string
+      id:
+        type: string
+      platform:
+        type: string
+    type: object
+  internal_notification.RegisterPushTokenRequest:
+    properties:
+      platform:
+        enum:
+        - ios
+        - android
+        type: string
+      token:
+        type: string
+    required:
+    - platform
+    - token
+    type: object
+  internal_nutritionist.Cert:
+    properties:
+      issued_at:
+        type: string
+      name:
+        type: string
+      url:
+        type: string
+    type: object
+  internal_nutritionist.CreateDietPlanRequest:
+    properties:
+      content_url:
+        type: string
+      description:
+        maxLength: 1000
+        type: string
+      price_cents:
+        minimum: 0
+        type: integer
+      title:
+        maxLength: 200
+        type: string
+    required:
+    - title
+    type: object
+  internal_nutritionist.DietPlanResponse:
+    properties:
+      content_url:
+        type: string
+      created_at:
+        type: string
+      description:
+        type: string
+      id:
+        type: string
+      is_published:
+        type: boolean
+      nutritionist_id:
+        type: string
+      price_cents:
+        type: integer
+      title:
+        type: string
+    type: object
+  internal_nutritionist.NutritionistDetailResponse:
+    properties:
+      bio:
+        type: string
+      certifications:
+        items:
+          $ref: '#/definitions/internal_nutritionist.Cert'
+        type: array
+      city:
+        type: string
+      display_name:
+        type: string
+      id:
+        type: string
+      photo_url:
+        type: string
+      plan_price_cents:
+        type: integer
+      specialties:
+        items:
+          type: string
+        type: array
+      user_id:
+        type: string
+    type: object
+  internal_nutritionist.NutritionistListResponse:
+    properties:
+      bio:
+        type: string
+      city:
+        type: string
+      display_name:
+        type: string
+      id:
+        type: string
+      photo_url:
+        type: string
+      plan_price_cents:
+        type: integer
+      specialties:
+        items:
+          type: string
+        type: array
+      user_id:
+        type: string
+    type: object
+  internal_nutritionist.UpdateDietPlanRequest:
+    properties:
+      content_url:
+        type: string
+      description:
+        maxLength: 1000
+        type: string
+      is_published:
+        type: boolean
+      price_cents:
+        minimum: 0
+        type: integer
+      title:
+        maxLength: 200
+        type: string
+    type: object
+  internal_nutritionist.UpdateProfileRequest:
+    properties:
+      bio:
+        maxLength: 500
+        type: string
+      certifications:
+        items:
+          $ref: '#/definitions/internal_nutritionist.Cert'
+        type: array
+      plan_price_cents:
+        type: integer
+      specialties:
+        items:
+          type: string
+        type: array
+    type: object
+  internal_qr.QRResponse:
+    properties:
+      meetup_id:
+        type: string
+      verified_at:
+        type: string
+    type: object
+  internal_qr.VerifyQRRequest:
+    properties:
+      qr_token:
+        type: string
+    required:
+    - qr_token
+    type: object
+  internal_subscription.CheckoutRequest:
+    properties:
+      tier:
+        enum:
+        - plus
+        - gold
+        type: string
+    required:
+    - tier
+    type: object
+  internal_subscription.CheckoutResponse:
+    properties:
+      checkout_url:
+        type: string
+      provider:
+        type: string
+      session_id:
+        type: string
+      tier:
+        type: string
+    type: object
+  internal_subscription.QuotaTodayResponse:
+    properties:
+      day:
+        description: UTC date "YYYY-MM-DD"
+        type: string
+      is_premium:
+        type: boolean
+      superlikes_limit:
+        description: cfg.FreeSuperlikesPerDay, or -1 if premium
+        type: integer
+      superlikes_used:
+        type: integer
+      swipes_limit:
+        description: cfg.FreeSwipesPerDay, or -1 if premium
+        type: integer
+      swipes_used:
+        type: integer
+    type: object
+  internal_subscription.SubscriptionResponse:
+    properties:
+      current_period_end:
+        type: string
+      started_at:
+        type: string
+      status:
+        type: string
+      tier:
+        type: string
+    type: object
+  internal_subscription.WebhookRequest:
+    properties:
+      provider_ref:
+        type: string
+      signature:
+        type: string
+      status:
+        enum:
+        - active
+        - cancelled
+        - expired
+        type: string
+      tier:
+        enum:
+        - free
+        - plus
+        - gold
+        type: string
+      user_id:
+        type: string
+    required:
+    - signature
+    - status
+    - tier
+    - user_id
+    type: object
+  internal_subscription.WebhookResponse:
+    properties:
+      status:
+        type: string
+      tier:
+        type: string
+    type: object
+host: localhost:8080
+info:
+  contact:
+    email: support@pairly.fit
+    name: pairly.fit Support
+  description: Gym buddy matching app — find your perfect workout partner.
+  license:
+    name: MIT
+  title: pairly.fit API
+  version: "1.0"
+paths:
+  /admin/reports:
+    get:
+      description: Paginated report list. Optional status equality filter (empty =
+        all). Admin-only.
+      parameters:
+      - description: Status equality filter (empty = all)
+        in: query
+        name: status
+        type: string
+      - description: Max items (default 20)
+        in: query
+        name: limit
+        type: integer
+      - description: Pagination offset (default 0)
+        in: query
+        name: offset
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_admin.PaginatedReports'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: List reports (admin)
+      tags:
+      - admin
+  /admin/reports/{id}/resolve:
+    post:
+      consumes:
+      - application/json
+      description: 'Sets report status to "reviewed" or "dismissed". Idempotent; unknown
+        id returns 204 (see design Risk #1).'
+      parameters:
+      - description: Report ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Resolve payload
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_admin.ResolveReportRequest'
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Resolve a report (admin)
+      tags:
+      - admin
+  /admin/users:
+    get:
+      description: Paginated user list with optional email substring filter. Admin-only.
+      parameters:
+      - description: Email substring filter
+        in: query
+        name: q
+        type: string
+      - description: Max items (default 20)
+        in: query
+        name: limit
+        type: integer
+      - description: Pagination offset (default 0)
+        in: query
+        name: offset
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_admin.PaginatedUsers'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: List users (admin)
+      tags:
+      - admin
+  /admin/users/{id}/ban:
+    post:
+      description: 'Sets is_banned=true. Idempotent; unknown id returns 204 (see design
+        Risk #1).'
+      parameters:
+      - description: User ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Ban a user (admin)
+      tags:
+      - admin
+  /admin/users/{id}/unban:
+    post:
+      description: 'Sets is_banned=false. Idempotent; unknown id returns 204 (see
+        design Risk #1).'
+      parameters:
+      - description: User ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Unban a user (admin)
+      tags:
+      - admin
+  /api/v1/auth/face-scan/verify:
+    post:
+      consumes:
+      - application/json
+      description: Verifies a face scan proof and sets the user's verified gender
+      parameters:
+      - description: Face scan proof payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_auth.FaceScanRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_auth.AuthResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Verify face scan
+      tags:
+      - auth
+  /api/v1/auth/login:
+    post:
+      consumes:
+      - application/json
+      description: Authenticates a user with email and password, returns tokens
+      parameters:
+      - description: Login payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_auth.LoginRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_auth.AuthResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      summary: Login
+      tags:
+      - auth
+  /api/v1/auth/logout:
+    post:
+      consumes:
+      - application/json
+      description: Revokes the presented refresh token
+      parameters:
+      - description: Optional refresh token to revoke
+        in: body
+        name: request
+        schema:
+          $ref: '#/definitions/internal_auth.RefreshRequest'
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: No Content
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Logout
+      tags:
+      - auth
+  /api/v1/auth/me:
+    get:
+      description: Returns the user profile for the authenticated user
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_auth.UserResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Get current user
+      tags:
+      - auth
+  /api/v1/auth/oauth/apple:
+    post:
+      consumes:
+      - application/json
+      description: Authenticates or registers a user via Apple ID token
+      parameters:
+      - description: Apple ID token payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_auth.OAuthRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_auth.AuthResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      summary: Login with Apple
+      tags:
+      - auth
+  /api/v1/auth/oauth/google:
+    post:
+      consumes:
+      - application/json
+      description: Authenticates or registers a user via Google ID token
+      parameters:
+      - description: Google ID token payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_auth.OAuthRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_auth.AuthResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      summary: Login with Google
+      tags:
+      - auth
+  /api/v1/auth/refresh:
+    post:
+      consumes:
+      - application/json
+      description: Issues a new access token given a valid refresh token
+      parameters:
+      - description: Refresh token payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_auth.RefreshRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_auth.AuthResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      summary: Refresh access token
+      tags:
+      - auth
+  /api/v1/auth/signup:
+    post:
+      consumes:
+      - application/json
+      description: Creates a new user account and returns access and refresh tokens
+      parameters:
+      - description: Sign up payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_auth.SignUpRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/internal_auth.AuthResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      summary: Register a new user
+      tags:
+      - auth
+  /api/v1/discovery/boost:
+    post:
+      consumes:
+      - application/json
+      description: Activates a 15-minute or 30-minute boost (premium only)
+      parameters:
+      - description: Boost kind
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_discovery.BoostRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Activate discovery boost
+      tags:
+      - discovery
+  /api/v1/discovery/feed:
+    get:
+      description: Returns discovery cards filtered by location, age, and interests
+      parameters:
+      - description: Search radius in km
+        in: query
+        name: radius_km
+        type: number
+      - description: Minimum age filter
+        in: query
+        name: min_age
+        type: integer
+      - description: Maximum age filter
+        in: query
+        name: max_age
+        type: integer
+      - description: Comma-separated interests
+        in: query
+        name: interests
+        type: string
+      - description: Pagination cursor
+        in: query
+        name: cursor
+        type: string
+      - description: Number of results
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/internal_discovery.DiscoveryCard'
+            type: array
+      security:
+      - BearerAuth: []
+      summary: Get discovery feed
+      tags:
+      - discovery
+  /api/v1/discovery/swipe:
+    post:
+      consumes:
+      - application/json
+      description: Records a like, pass, or superlike action
+      parameters:
+      - description: Swipe payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_discovery.SwipeRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_discovery.SwipeResponse'
+        "409":
+          description: already swiped
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Swipe on a user
+      tags:
+      - discovery
+  /api/v1/discovery/who-liked-me:
+    get:
+      description: Premium feature showing users who liked the current user
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/internal_discovery.DiscoveryCard'
+            type: array
+      security:
+      - BearerAuth: []
+      summary: Who liked me
+      tags:
+      - discovery
+  /api/v1/events:
+    get:
+      description: Returns events filtered by sport, kind, location, and time range
+      parameters:
+      - description: Filter by sport
+        in: query
+        name: sport
+        type: string
+      - description: Filter by kind (event/partner_request)
+        in: query
+        name: kind
+        type: string
+      - description: Latitude for location filter
+        in: query
+        name: lat
+        type: number
+      - description: Longitude for location filter
+        in: query
+        name: lng
+        type: number
+      - description: Radius in km
+        in: query
+        name: radius_km
+        type: number
+      - description: Start time (RFC3339)
+        in: query
+        name: from
+        type: string
+      - description: End time (RFC3339)
+        in: query
+        name: to
+        type: string
+      - description: Number of results
+        in: query
+        name: limit
+        type: integer
+      - description: Pagination offset
+        in: query
+        name: offset
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/internal_event.EventResponse'
+            type: array
+      security:
+      - BearerAuth: []
+      summary: List events
+      tags:
+      - events
+    post:
+      consumes:
+      - application/json
+      description: Creates a new fitness event or partner request
+      parameters:
+      - description: Event payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_event.CreateEventRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/internal_event.EventResponse'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Create event
+      tags:
+      - events
+  /api/v1/events/{id}:
+    delete:
+      description: Host cancels an event
+      parameters:
+      - description: Event ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: No Content
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Cancel event
+      tags:
+      - events
+    get:
+      description: Returns a single event by ID
+      parameters:
+      - description: Event ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_event.EventResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Get event
+      tags:
+      - events
+  /api/v1/events/{id}/join:
+    post:
+      description: Joins the authenticated user to an event
+      parameters:
+      - description: Event ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: No Content
+        "409":
+          description: already joined
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Join event
+      tags:
+      - events
+  /api/v1/events/{id}/meetups:
+    post:
+      description: Host creates a meetup for a specific attendee
+      parameters:
+      - description: Event ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Attendee ID
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_event.CreateMeetupRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/internal_event.Meetup'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Create meetup
+      tags:
+      - events
+  /api/v1/events/{id}/participants/{user_id}/accept:
+    post:
+      description: Host accepts a participant's join request
+      parameters:
+      - description: Event ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: User ID to accept
+        in: path
+        name: user_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: No Content
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Accept participant
+      tags:
+      - events
+  /api/v1/events/{id}/participants/{user_id}/decline:
+    post:
+      description: Host declines a participant's join request
+      parameters:
+      - description: Event ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: User ID to decline
+        in: path
+        name: user_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: No Content
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Decline participant
+      tags:
+      - events
+  /api/v1/matches:
+    get:
+      description: Returns all matches for the authenticated user
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/internal_match.MatchListItem'
+            type: array
+      security:
+      - BearerAuth: []
+      summary: List matches
+      tags:
+      - matches
+  /api/v1/matches/{id}:
+    delete:
+      description: Removes a match by ID
+      parameters:
+      - description: Match ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: No Content
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Unmatch
+      tags:
+      - matches
+  /api/v1/meetups/{id}/qr:
+    get:
+      description: Returns a PNG QR code image for the meetup
+      parameters:
+      - description: Meetup ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - image/png
+      responses:
+        "200":
+          description: PNG image
+          schema:
+            type: file
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Get meetup QR image
+      tags:
+      - meetups
+  /api/v1/meetups/verify:
+    post:
+      consumes:
+      - application/json
+      description: Host verifies an attendee's QR token
+      parameters:
+      - description: QR token payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_qr.VerifyQRRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_qr.QRResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Verify meetup QR
+      tags:
+      - meetups
+  /bookings:
+    post:
+      consumes:
+      - application/json
+      description: Creates a new coach session or diet plan booking. For diet_plan
+        kind, provider is server-derived from the plan; client-supplied provider_id
+        is ignored.
+      parameters:
+      - description: Create booking request
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_booking.CreateBookingRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/internal_booking.BookingResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Create a booking
+      tags:
+      - booking
+  /bookings/{id}/cancel:
+    post:
+      description: Transitions a booking from pending or confirmed to cancelled. Either
+        participant may cancel.
+      parameters:
+      - description: Booking ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_booking.BookingResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Cancel a booking
+      tags:
+      - booking
+  /bookings/{id}/complete:
+    post:
+      description: Transitions a booking from confirmed to completed. Provider only.
+      parameters:
+      - description: Booking ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_booking.BookingResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Complete a booking
+      tags:
+      - booking
+  /bookings/{id}/confirm:
+    post:
+      description: Transitions a booking from pending to confirmed. Provider only.
+      parameters:
+      - description: Booking ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_booking.BookingResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Confirm a booking
+      tags:
+      - booking
+  /bookings/{id}/meeting-link:
+    get:
+      description: Returns the Jitsi meeting URL for an online coach session. Non-online
+        bookings → 400.
+      parameters:
+      - description: Booking ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_booking.MeetingLinkResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Get meeting link
+      tags:
+      - booking
+  /bookings/incoming:
+    get:
+      description: Returns all bookings where the authenticated user is the provider,
+        newest first.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/internal_booking.BookingResponse'
+            type: array
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: List incoming bookings
+      tags:
+      - booking
+  /bookings/me:
+    get:
+      description: Returns all bookings where the authenticated user is the client,
+        newest first.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/internal_booking.BookingResponse'
+            type: array
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: List my bookings
+      tags:
+      - booking
+  /conversations:
+    get:
+      description: Returns all active (non-unmatched) conversations for the authenticated
+        user, newest activity first.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/internal_chat.ConversationResponse'
+            type: array
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: List conversations
+      tags:
+      - chat
+  /conversations/{id}/messages:
+    get:
+      description: Returns paginated messages for a conversation, newest first.
+      parameters:
+      - description: Conversation ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Max items (1-100, default 30)
+        in: query
+        name: limit
+        type: integer
+      - description: Pagination offset
+        in: query
+        name: offset
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/internal_chat.MessageResponse'
+            type: array
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: List messages
+      tags:
+      - chat
+    post:
+      consumes:
+      - application/json
+      description: Sends a message in a conversation. Returns the created message
+        immediately; push notification fires non-blocking.
+      parameters:
+      - description: Conversation ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Message payload
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_chat.SendMessageRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/internal_chat.MessageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Send message
+      tags:
+      - chat
+  /conversations/{id}/read:
+    post:
+      consumes:
+      - application/json
+      description: Idempotently marks all messages up to and including up_to_message_id
+        as read. Returns 204 on success or if already read.
+      parameters:
+      - description: Conversation ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Mark-read payload
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_chat.MarkReadRequest'
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Mark messages as read
+      tags:
+      - chat
+  /conversations/{id}/upload:
+    post:
+      consumes:
+      - application/json
+      description: Returns a presigned upload URL for an image attachment. Bytes are
+        never proxied through the API.
+      parameters:
+      - description: Conversation ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Upload request payload
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_chat.uploadReq'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_chat.UploadURLResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Presign upload URL
+      tags:
+      - chat
+  /diet-plans:
+    get:
+      description: Returns the calling nutritionist's diet plans (including unpublished).
+        Caller must have the nutritionist role.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/internal_nutritionist.DietPlanResponse'
+            type: array
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: List own diet plans
+      tags:
+      - nutritionist
+    post:
+      consumes:
+      - application/json
+      description: Creates a new diet plan owned by the calling nutritionist. Caller
+        must have the nutritionist role.
+      parameters:
+      - description: Diet plan to create
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_nutritionist.CreateDietPlanRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/internal_nutritionist.DietPlanResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Create a diet plan
+      tags:
+      - nutritionist
+  /diet-plans/{id}:
+    delete:
+      description: Soft-deletes (unpublishes) a diet plan owned by the calling nutritionist.
+      parameters:
+      - description: Diet plan ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Delete a diet plan
+      tags:
+      - nutritionist
+    patch:
+      consumes:
+      - application/json
+      description: Updates a diet plan owned by the calling nutritionist.
+      parameters:
+      - description: Diet plan ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Fields to update
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_nutritionist.UpdateDietPlanRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_nutritionist.DietPlanResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Update a diet plan
+      tags:
+      - nutritionist
+  /diet-plans/{id}/content:
+    get:
+      description: Returns the diet plan content URL. Requires a confirmed/completed
+        diet_plan booking with the owning nutritionist; otherwise 403.
+      parameters:
+      - description: Diet plan ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_nutritionist.DietPlanResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Get diet plan content (purchase-gated)
+      tags:
+      - nutritionist
+  /healthz:
+    get:
+      description: Returns 200 if the server is running
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Health check
+      tags:
+      - health
+  /notifications:
+    get:
+      description: Returns a paginated list of notifications for the authenticated
+        user.
+      parameters:
+      - description: Max items (1-100, default 20)
+        in: query
+        name: limit
+        type: integer
+      - description: Pagination offset
+        in: query
+        name: offset
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/internal_notification.NotificationResponse'
+            type: array
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: List notifications
+      tags:
+      - notifications
+  /notifications/{id}/read:
+    post:
+      description: Marks a single notification as read. Idempotent — returns 204 even
+        if already read.
+      parameters:
+      - description: Notification ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Mark notification as read
+      tags:
+      - notifications
+  /notifications/read-all:
+    post:
+      description: Marks all unread notifications for the authenticated user as read.
+        Idempotent.
+      responses:
+        "204":
+          description: No Content
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Mark all notifications as read
+      tags:
+      - notifications
+  /nutritionists:
+    get:
+      description: Returns all active nutritionists.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/internal_nutritionist.NutritionistListResponse'
+            type: array
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: List nutritionists
+      tags:
+      - nutritionist
+  /nutritionists/{id}:
+    get:
+      description: Returns a single nutritionist profile by user ID.
+      parameters:
+      - description: Nutritionist user ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_nutritionist.NutritionistDetailResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Get nutritionist detail
+      tags:
+      - nutritionist
+  /nutritionists/me:
+    patch:
+      consumes:
+      - application/json
+      description: Updates the calling nutritionist's profile. Caller must have the
+        nutritionist role.
+      parameters:
+      - description: Profile update
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_nutritionist.UpdateProfileRequest'
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Update own nutritionist profile
+      tags:
+      - nutritionist
+  /push-tokens:
+    post:
+      consumes:
+      - application/json
+      description: Registers or updates a device push token for the authenticated
+        user.
+      parameters:
+      - description: Push token payload
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_notification.RegisterPushTokenRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/internal_notification.PushTokenResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Register push token
+      tags:
+      - notifications
+  /push-tokens/{id}:
+    delete:
+      description: Removes a push token owned by the authenticated user.
+      parameters:
+      - description: Token ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Delete push token
+      tags:
+      - notifications
+  /readyz:
+    get:
+      description: Returns 200 if the server and its dependencies are ready
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Readiness check
+      tags:
+      - health
+  /subscriptions/checkout:
+    post:
+      consumes:
+      - application/json
+      description: Returns a mock checkout session URL. Tier does not change until
+        a webhook arrives (Stripe-like semantics). Rejects "free" tier.
+      parameters:
+      - description: Checkout request
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_subscription.CheckoutRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/internal_subscription.CheckoutResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Create checkout session
+      tags:
+      - subscription
+  /subscriptions/me:
+    get:
+      description: Returns the authenticated user's current subscription tier and
+        status. Returns synthesized free tier when no subscription row exists (never
+        404).
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_subscription.SubscriptionResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Get my subscription
+      tags:
+      - subscription
+  /subscriptions/quota/today:
+    get:
+      description: Returns the authenticated user's swipe/superlike usage and limits
+        for today. Premium users get -1 (unlimited) limits. Reflects real-swipe increments
+        from the discovery service.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_subscription.QuotaTodayResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Get today's quota
+      tags:
+      - subscription
+  /subscriptions/webhook:
+    post:
+      consumes:
+      - application/json
+      description: Receives subscription lifecycle events from the payment provider.
+        Validates the shared-secret signature, then convergently upserts the subscription
+        row. Returns 200 on every successful apply including replays (idempotent,
+        no 409). Bad signature → 400.
+      parameters:
+      - description: Webhook payload
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_subscription.WebhookRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_subscription.WebhookResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      summary: Subscription webhook
+      tags:
+      - subscription
+securityDefinitions:
+  BearerAuth:
+    description: Type "Bearer" followed by a space and your JWT token.
+    in: header
+    name: Authorization
+    type: apiKey
+swagger: "2.0"

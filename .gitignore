@@ -1,0 +1,31 @@
+# Binaries and build output
+/bin/
+/out/
+/dist/
+*.exe
+*.test
+*.out
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# Go
+vendor/
+*.prof
+coverage.txt
+coverage.html
+
+# IDE / editor
+.idea/
+.vscode/
+*.swp
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log

@@ -1,0 +1,167 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type Config struct {
+	App struct {
+		Env  string
+		Port string
+	}
+	Log struct {
+		Level string
+	}
+	DB struct {
+		URL            string
+		MigrationsPath string
+	}
+	JWT struct {
+		AccessSecret  string
+		RefreshPepper string
+		AccessTTL     time.Duration
+		RefreshTTL    time.Duration
+	}
+	OAuth struct {
+		GoogleClientIDs []string
+		AppleClientIDs  []string
+		AppleTeamID     string
+		AppleKeyID      string
+		ApplePrivateKey string
+	}
+	Supabase struct {
+		URL            string
+		ServiceRoleKey string
+		AnonKey        string
+		JWTSecret      string
+	}
+	BlobStore string
+	S3        struct {
+		Region    string
+		Bucket    string
+		AccessKey string
+		SecretKey string
+		Endpoint  string
+	}
+	FCM struct {
+		CredentialsPath string
+	}
+	QR struct {
+		HMACSecret string
+	}
+	FaceScan struct {
+		Provider   string
+		HMACSecret string
+	}
+	AutoApproveUpgrades  bool
+	FreeSwipesPerDay     int
+	FreeSuperlikesPerDay int
+}
+
+func Load() (*Config, error) {
+	cfg := &Config{}
+
+	cfg.App.Env = getEnv("APP_ENV", "development")
+	cfg.App.Port = getEnv("APP_PORT", "8080")
+	cfg.Log.Level = getEnv("LOG_LEVEL", "info")
+
+	cfg.DB.URL = getEnv("DATABASE_URL", "")
+	if cfg.DB.URL == "" {
+		return nil, fmt.Errorf("DATABASE_URL is required")
+	}
+	cfg.DB.MigrationsPath = getEnv("MIGRATIONS_PATH", "./migrations")
+
+	cfg.JWT.AccessSecret = getEnv("JWT_ACCESS_SECRET", "")
+	if cfg.JWT.AccessSecret == "" {
+		return nil, fmt.Errorf("JWT_ACCESS_SECRET is required")
+	}
+	cfg.JWT.RefreshPepper = getEnv("JWT_REFRESH_PEPPER", "")
+	if cfg.JWT.RefreshPepper == "" {
+		return nil, fmt.Errorf("JWT_REFRESH_PEPPER is required")
+	}
+
+	accessTTL, err := time.ParseDuration(getEnv("JWT_ACCESS_TTL", "15m"))
+	if err != nil {
+		return nil, fmt.Errorf("invalid JWT_ACCESS_TTL: %w", err)
+	}
+	cfg.JWT.AccessTTL = accessTTL
+
+	refreshTTL, err := time.ParseDuration(getEnv("JWT_REFRESH_TTL", "720h"))
+	if err != nil {
+		return nil, fmt.Errorf("invalid JWT_REFRESH_TTL: %w", err)
+	}
+	cfg.JWT.RefreshTTL = refreshTTL
+
+	if ids := getEnv("OAUTH_GOOGLE_CLIENT_IDS", ""); ids != "" {
+		cfg.OAuth.GoogleClientIDs = strings.Split(ids, ",")
+	}
+	if ids := getEnv("OAUTH_APPLE_CLIENT_IDS", ""); ids != "" {
+		cfg.OAuth.AppleClientIDs = strings.Split(ids, ",")
+	}
+	cfg.OAuth.AppleTeamID = getEnv("OAUTH_APPLE_TEAM_ID", "")
+	cfg.OAuth.AppleKeyID = getEnv("OAUTH_APPLE_KEY_ID", "")
+	cfg.OAuth.ApplePrivateKey = getEnv("OAUTH_APPLE_PRIVATE_KEY", "")
+
+	cfg.Supabase.URL = getEnv("SUPABASE_URL", "")
+	cfg.Supabase.ServiceRoleKey = getEnv("SUPABASE_SERVICE_ROLE_KEY", "")
+	cfg.Supabase.AnonKey = getEnv("SUPABASE_ANON_KEY", "")
+	cfg.Supabase.JWTSecret = getEnv("SUPABASE_JWT_SECRET", "")
+
+	cfg.BlobStore = getEnv("BLOB_STORE", "supabase")
+	cfg.S3.Region = getEnv("S3_REGION", "us-east-1")
+	cfg.S3.Bucket = getEnv("S3_BUCKET", "")
+	cfg.S3.AccessKey = getEnv("S3_ACCESS_KEY", "")
+	cfg.S3.SecretKey = getEnv("S3_SECRET_KEY", "")
+	cfg.S3.Endpoint = getEnv("S3_ENDPOINT", "")
+
+	cfg.FCM.CredentialsPath = getEnv("FCM_CREDENTIALS_PATH", "")
+
+	cfg.QR.HMACSecret = getEnv("QR_HMAC_SECRET", "")
+	if cfg.QR.HMACSecret == "" {
+		return nil, fmt.Errorf("QR_HMAC_SECRET is required")
+	}
+
+	cfg.FaceScan.Provider = getEnv("FACE_SCAN_PROVIDER", "stub")
+	cfg.FaceScan.HMACSecret = getEnv("FACE_SCAN_HMAC_SECRET", "")
+
+	cfg.AutoApproveUpgrades = getBoolEnv("AUTO_APPROVE_UPGRADES", false)
+	cfg.FreeSwipesPerDay = getIntEnv("FREE_SWIPES_PER_DAY", 20)
+	cfg.FreeSuperlikesPerDay = getIntEnv("FREE_SUPERLIKES_PER_DAY", 1)
+
+	return cfg, nil
+}
+
+func getEnv(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func getBoolEnv(key string, fallback bool) bool {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return fallback
+	}
+	return b
+}
+
+func getIntEnv(key string, fallback int) int {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
+	}
+	i, err := strconv.Atoi(v)
+	if err != nil {
+		return fallback
+	}
+	return i
+}

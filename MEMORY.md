@@ -1,0 +1,5 @@
+- [RESUME HERE — Phase 4](memory/phase4_resume.md) — self-contained continuation point; READ FIRST if fresh session/model. 4.1/4.2/4.2b/4.3 done; NEXT = 4.4 booking (stopped pending user go-ahead).
+- [Operating protocol (user-mandated)](memory/feedback_operating_protocol.md) — update resume doc after EVERY agent task; condense + /compact checkpoint at each phase boundary; lean orchestration. Apply every session.
+- [Project: pairly.fit backend](memory/project_pairlyfit.md) — Go gym-buddy matchmaking app. Phase 3 COMPLETE & docker-verified (9 of 15 domains wired). Plans: docs/phase4-plan.md, docs/phase3-*.md
+- [Subagent truncation: root cause + recovery](memory/feedback_subagents.md) — EVIDENCE-BASED: low maxTurns caps (now raised) + trace permission gap; verify artifacts on disk, one resume then take over
+- [Implementation plan reference](PLAN.md) — full design: endpoints, tables, phases, rules. Note: actual built surface lags PLAN.md — see project memory for ground truth.

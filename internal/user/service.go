@@ -1,0 +1,250 @@
+package user
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/pairly/fit-backend/internal/config"
+	"github.com/pairly/fit-backend/internal/domain"
+	"github.com/pairly/fit-backend/internal/platform/geo"
+	"github.com/pairly/fit-backend/internal/storage"
+)
+
+var (
+	ErrForbidden = errors.New("forbidden")
+)
+
+// Service handles user profile business logic.
+type Service struct {
+	repo    UserRepository
+	storage storage.BlobStore
+	cfg     *config.Config
+}
+
+// NewService creates a new user Service.
+func NewService(repo UserRepository, storage storage.BlobStore, cfg *config.Config) *Service {
+	return &Service{
+		repo:    repo,
+		storage: storage,
+		cfg:     cfg,
+	}
+}
+
+// GetProfile returns the full profile for the authenticated user.
+func (s *Service) GetProfile(ctx context.Context, userID uuid.UUID, verifiedGender string) (*ProfileResponse, error) {
+	p, err := s.repo.GetProfile(ctx, userID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("getting profile: %w", err)
+	}
+
+	photos, err := s.repo.GetPhotos(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("getting photos: %w", err)
+	}
+
+	interests, err := s.repo.GetInterests(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("getting interests: %w", err)
+	}
+
+	timings, err := s.repo.GetWorkoutTimings(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("getting workout timings: %w", err)
+	}
+
+	goals, err := s.repo.GetFitnessGoals(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("getting fitness goals: %w", err)
+	}
+
+	photoURLs := make([]string, len(photos))
+	for i, ph := range photos {
+		photoURLs[i] = ph.URL
+	}
+
+	var displayName string
+	if p.DisplayName != nil {
+		displayName = *p.DisplayName
+	}
+	var bio string
+	if p.Bio != nil {
+		bio = *p.Bio
+	}
+	var city string
+	if p.City != nil {
+		city = *p.City
+	}
+	var country string
+	if p.Country != nil {
+		country = *p.Country
+	}
+
+	var age *int
+	if p.Birthdate != nil {
+		now := time.Now()
+		ageYears := now.Year() - p.Birthdate.Year()
+		if now.YearDay() < p.Birthdate.YearDay() {
+			ageYears--
+		}
+		age = &ageYears
+	}
+
+	isPremium := domain.Role(p.FitnessLevel) == domain.RoleAdmin ||
+		domain.Role(p.FitnessLevel) == domain.RoleCoach ||
+		domain.Role(p.FitnessLevel) == domain.RoleNutritionist
+
+	return &ProfileResponse{
+		ID:             userID,
+		DisplayName:    displayName,
+		Age:            age,
+		Bio:            bio,
+		Photos:         photoURLs,
+		Lat:            p.Lat,
+		Lng:            p.Lng,
+		City:           city,
+		Country:        country,
+		FitnessLevel:   p.FitnessLevel,
+		WomenOnlyMode:  p.WomenOnlyMode,
+		Interests:      interests,
+		WorkoutTimings: timings,
+		FitnessGoals:   goals,
+		VerifiedGender: verifiedGender,
+		OnboardingDone: p.OnboardingDone,
+		IsPremium:      isPremium,
+	}, nil
+}
+
+// GetPublicProfile returns the public view of another user's profile.
+func (s *Service) GetPublicProfile(ctx context.Context, viewerID, targetID uuid.UUID) (*PublicProfileResponse, error) {
+	return s.repo.GetPublicProfile(ctx, viewerID, targetID)
+}
+
+// UpdateProfile updates the user's profile.
+func (s *Service) UpdateProfile(ctx context.Context, userID uuid.UUID, req *OnboardingProfileRequest) error {
+	p := &Profile{
+		UserID: userID,
+	}
+	if req.DisplayName != nil {
+		p.DisplayName = req.DisplayName
+	}
+	if req.Birthdate != nil {
+		t, err := time.Parse("2006-01-02", *req.Birthdate)
+		if err != nil {
+			return fmt.Errorf("parsing birthdate: %w", err)
+		}
+		p.Birthdate = &t
+	}
+	if req.Bio != nil {
+		p.Bio = req.Bio
+	}
+	if req.FitnessLevel != nil {
+		p.FitnessLevel = *req.FitnessLevel
+	}
+	p.UpdatedAt = time.Now()
+
+	if err := s.repo.UpsertProfile(ctx, p); err != nil {
+		return fmt.Errorf("upserting profile: %w", err)
+	}
+	return nil
+}
+
+// SetLocation updates the user's location.
+func (s *Service) SetLocation(ctx context.Context, userID uuid.UUID, lat, lng float64) error {
+	hash := geo.Encode(lat, lng)
+	if err := s.repo.SetLocation(ctx, userID, lat, lng, hash); err != nil {
+		return fmt.Errorf("setting location: %w", err)
+	}
+	return nil
+}
+
+// SetWomenOnlyMode updates the women's only mode flag.
+func (s *Service) SetWomenOnlyMode(ctx context.Context, userID uuid.UUID, enabled bool, verifiedGender string) error {
+	if enabled && verifiedGender != string(domain.GenderFemale) {
+		return ErrForbidden
+	}
+	if err := s.repo.SetWomenOnlyMode(ctx, userID, enabled); err != nil {
+		return fmt.Errorf("setting women_only_mode: %w", err)
+	}
+	return nil
+}
+
+// AddPhoto adds a new photo for the user (max 6).
+func (s *Service) AddPhoto(ctx context.Context, userID uuid.UUID, url string, position int) error {
+	photos, err := s.repo.GetPhotos(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("getting photos: %w", err)
+	}
+	if len(photos) >= 6 {
+		return errors.New("maximum of 6 photos allowed")
+	}
+
+	photo := &Photo{
+		ID:       uuid.New(),
+		UserID:   userID,
+		URL:      url,
+		Position: int16(position),
+	}
+	if err := s.repo.AddPhoto(ctx, photo); err != nil {
+		return fmt.Errorf("adding photo: %w", err)
+	}
+	return nil
+}
+
+// DeletePhoto removes a photo.
+func (s *Service) DeletePhoto(ctx context.Context, photoID, userID uuid.UUID) error {
+	if err := s.repo.DeletePhoto(ctx, photoID, userID); err != nil {
+		return fmt.Errorf("deleting photo: %w", err)
+	}
+	return nil
+}
+
+// ReorderPhotos updates photo positions.
+func (s *Service) ReorderPhotos(ctx context.Context, userID uuid.UUID, positions map[uuid.UUID]int) error {
+	if err := s.repo.ReorderPhotos(ctx, userID, positions); err != nil {
+		return fmt.Errorf("reordering photos: %w", err)
+	}
+	return nil
+}
+
+// SetInterests replaces all interests for the user.
+func (s *Service) SetInterests(ctx context.Context, userID uuid.UUID, interestIDs []uuid.UUID) error {
+	if err := s.repo.SetInterests(ctx, userID, interestIDs); err != nil {
+		return fmt.Errorf("setting interests: %w", err)
+	}
+	return nil
+}
+
+// SetWorkoutTimings replaces all workout timings for the user.
+func (s *Service) SetWorkoutTimings(ctx context.Context, userID uuid.UUID, slots []string) error {
+	if err := s.repo.SetWorkoutTimings(ctx, userID, slots); err != nil {
+		return fmt.Errorf("setting workout timings: %w", err)
+	}
+	return nil
+}
+
+// SetFitnessGoals replaces all fitness goals for the user.
+func (s *Service) SetFitnessGoals(ctx context.Context, userID uuid.UUID, goals []string) error {
+	if err := s.repo.SetFitnessGoals(ctx, userID, goals); err != nil {
+		return fmt.Errorf("setting fitness goals: %w", err)
+	}
+	return nil
+}
+
+// CompleteOnboarding marks the onboarding as done.
+func (s *Service) CompleteOnboarding(ctx context.Context, userID uuid.UUID) error {
+	if err := s.repo.CompleteOnboarding(ctx, userID); err != nil {
+		return fmt.Errorf("completing onboarding: %w", err)
+	}
+	return nil
+}
+
+// GetInterestsAll returns all seed interests.
+func (s *Service) GetInterestsAll(ctx context.Context) ([]Interest, error) {
+	return s.repo.GetInterestsAll(ctx)
+}

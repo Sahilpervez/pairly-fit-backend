@@ -1,0 +1,1 @@
+- [Docker verification env](docker-verification-env.md) — fixed env facts for verifying domains against the live docker stack (auth envelope, psql, rate-limit, seeding roles)

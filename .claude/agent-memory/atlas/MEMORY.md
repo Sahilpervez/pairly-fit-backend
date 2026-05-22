@@ -1,0 +1,3 @@
+- [Pairly.fit Phase 2 reality check](project_pairlyfit_phase2_actual.md) — Phase 2 memory overstates completeness; chat/notification/booking/subscription/admin/nutritionist missing handlers as of 2026-05-15.
+- [Pairly.fit Phase 3 design](project_pairlyfit_phase3_design.md) — Phase 3 design doc at docs/phase3-design.md; scope is 9 wired domains, not the 16 PLAN.md lists.
+- [Pairly.fit Phase 4.2b discovery fix](project_pairlyfit_phase42b_discovery_fix.md) — 2 discovery bugs; single match-insert path, ordering trap (CHECK→UNIQUE latent 500), feed empty-200 design.

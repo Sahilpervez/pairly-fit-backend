@@ -1,0 +1,460 @@
+// @title           pairly.fit API
+// @version         1.0
+// @description     Gym buddy matching app — find your perfect workout partner.
+
+// @contact.name   pairly.fit Support
+// @contact.email  support@pairly.fit
+
+// @license.name  MIT
+
+// @host      localhost:8080
+// @BasePath  /api/v1
+
+// @securityDefinitions.apikey BearerAuth
+// @in header
+// @name Authorization
+// @description Type "Bearer" followed by a space and your JWT token.
+
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"github.com/joho/godotenv"
+
+	"github.com/pairly/fit-backend/internal/admin"
+	"github.com/pairly/fit-backend/internal/auth"
+	"github.com/pairly/fit-backend/internal/booking"
+	"github.com/pairly/fit-backend/internal/chat"
+	"github.com/pairly/fit-backend/internal/coach"
+	"github.com/pairly/fit-backend/internal/config"
+	"github.com/pairly/fit-backend/internal/discovery"
+	"github.com/pairly/fit-backend/internal/domain"
+	"github.com/pairly/fit-backend/internal/event"
+	"github.com/pairly/fit-backend/internal/match"
+	"github.com/pairly/fit-backend/internal/middleware"
+	"github.com/pairly/fit-backend/internal/moderation"
+	"github.com/pairly/fit-backend/internal/notification"
+	"github.com/pairly/fit-backend/internal/nutritionist"
+	"github.com/pairly/fit-backend/internal/platform/db"
+	"github.com/pairly/fit-backend/internal/platform/logger"
+	"github.com/pairly/fit-backend/internal/push"
+	"github.com/pairly/fit-backend/internal/qr"
+	"github.com/pairly/fit-backend/internal/server"
+	"github.com/pairly/fit-backend/internal/storage"
+	"github.com/pairly/fit-backend/internal/subscription"
+	"github.com/pairly/fit-backend/internal/supabase"
+	"github.com/pairly/fit-backend/internal/upgrade"
+	"github.com/pairly/fit-backend/internal/user"
+	"gorm.io/gorm"
+)
+
+func main() {
+	if err := godotenv.Load(); err != nil {
+		log.Println("no .env file found, reading environment variables directly")
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatalf("load config: %v", err)
+	}
+
+	slogger := logger.New(cfg.Log.Level, cfg.App.Env)
+	slog.SetDefault(slogger)
+
+	database, err := db.New(cfg.DB.URL, slogger)
+	if err != nil {
+		slogger.Error("connect to database", "error", err)
+		os.Exit(1)
+	}
+
+	checkMigrations(database, slogger)
+
+	blob, err := storage.New(cfg)
+	if err != nil {
+		slogger.Error("init blob store", "error", err)
+		os.Exit(1)
+	}
+
+	pusher, err := push.New(cfg.FCM.CredentialsPath)
+	if err != nil {
+		slogger.Error("init push", "error", err)
+		os.Exit(1)
+	}
+
+	supabaseClient := supabase.New(cfg.Supabase.URL, cfg.Supabase.ServiceRoleKey)
+
+	jwt := auth.NewJWTService(cfg)
+	var faceVerif auth.Verifier = &auth.StubVerifier{}
+
+	// Repositories
+	authRepo := auth.NewPGRepository(database)
+	userRepo := user.NewPGRepository(database)
+	discoveryRepo := discovery.NewPGRepository(database)
+	matchRepo := match.NewPGRepository(database)
+	eventRepo := event.NewPGRepository(database)
+	qrRepo := qr.NewPGRepository(database)
+	upgradeRepo := upgrade.NewPGRepository(database)
+	coachRepo := coach.NewPGRepository(database)
+	nutritionistRepo := nutritionist.NewPGRepository(database)
+	moderationRepo := moderation.NewPGRepository(database)
+	notificationRepo := notification.NewPGRepository(database)
+	chatRepo := chat.NewPGRepository(database)
+	subscriptionRepo := subscription.NewPGRepository(database)
+	bookingRepo := booking.NewPGRepository(database)
+	adminRepo := admin.NewPGRepository(database)
+
+	notifSvc := notification.NewService(notificationRepo, pusher, slogger)
+
+	// Cross-domain adapters
+	matchNotifier := &matchNotifierAdapter{notif: notifSvc, log: slogger}
+	upgradeUsers := &upgradeUserAdapter{inner: authRepo}
+	upgradeCoach := &upgradeCoachAdapter{inner: coachRepo}
+	upgradeNut := &upgradeNutAdapter{inner: nutritionistRepo}
+	coachUsers := &coachUserAdapter{inner: userRepo}
+	nutritionistUsers := &nutritionistUserAdapter{inner: userRepo}
+
+	// Services
+	matchSvc := match.NewService(matchRepo)
+	coachSvc := coach.NewService(coachRepo, coachUsers, slogger)
+	moderationSvc := moderation.NewService(moderationRepo)
+	authSvc := auth.NewService(authRepo, jwt, cfg, faceVerif)
+	userSvc := user.NewService(userRepo, blob, cfg)
+	eventSvc := event.NewService(eventRepo, cfg.QR.HMACSecret)
+	qrSvc := qr.NewService(qrRepo, cfg.QR.HMACSecret)
+	subscriptionSvc := subscription.NewService(subscriptionRepo, cfg, slogger)
+	// discoveryUsers is constructed after subscriptionSvc so IsPremium enrichment is in scope.
+	discoveryUsers := &discoveryUserAdapter{inner: userRepo, sub: subscriptionSvc}
+	discoverySvc := discovery.NewService(
+		&discoveryQuotaAdapter{PGRepository: discoveryRepo, sub: subscriptionSvc},
+		discoveryUsers, matchNotifier, cfg,
+	)
+	chatSvc := chat.NewService(chatRepo, notifSvc, blob, slogger)
+	bookingSvc := booking.NewService(bookingRepo, notifSvc, slogger)
+	nutritionistSvc := nutritionist.NewService(nutritionistRepo, nutritionistUsers, bookingRepo, slogger)
+	upgradeSvc := upgrade.NewService(upgradeRepo, upgradeUsers, upgradeCoach, upgradeNut, cfg, notifSvc, slogger)
+	adminSvc := admin.NewService(adminRepo)
+
+	// Handlers
+	authH := auth.NewHandler(authSvc)
+	userH := user.NewHandler(userSvc)
+	discoveryH := discovery.NewHandler(discoverySvc)
+	matchH := match.NewHandler(matchSvc)
+	eventH := event.NewHandler(eventSvc)
+	qrH := qr.NewHandler(qrSvc)
+	upgradeH := upgrade.NewHandler(upgradeSvc)
+	coachH := coach.NewHandler(coachSvc)
+	moderationH := moderation.NewHandler(moderationSvc)
+	notificationH := notification.NewHandler(notifSvc)
+	chatH := chat.NewHandler(chatSvc)
+	subscriptionH := subscription.NewHandler(subscriptionSvc)
+	bookingH := booking.NewHandler(bookingSvc)
+	nutritionistH := nutritionist.NewHandler(nutritionistSvc)
+	adminH := admin.NewHandler(adminSvc)
+
+	srv := server.New(server.Options{
+		Config:   cfg,
+		DB:       database,
+		Log:      slogger,
+		Supabase: supabaseClient,
+	})
+
+	srv.RegisterV1Routes(func(rg *gin.RouterGroup) {
+		wireRoutes(rg, jwt, authH, userH, discoveryH, matchH, eventH, qrH, upgradeH, coachH, moderationH, notificationH, chatH, subscriptionH, bookingH, nutritionistH, adminH)
+	})
+
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+
+	go func() {
+		if err := srv.Start(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slogger.Error("server error", "error", err)
+			os.Exit(1)
+		}
+	}()
+
+	slogger.Info("server started", "port", cfg.App.Port, "env", cfg.App.Env)
+	<-quit
+	slogger.Info("shutting down server gracefully")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	if err := srv.Shutdown(ctx); err != nil {
+		slogger.Error("shutdown error", "error", err)
+	}
+	slogger.Info("server stopped")
+}
+
+// wireRoutes mounts all domain handlers under the /api/v1 group.
+func wireRoutes(
+	rg *gin.RouterGroup,
+	jwt *auth.JWTService,
+	authH *auth.Handler,
+	userH *user.Handler,
+	discoveryH *discovery.Handler,
+	matchH *match.Handler,
+	eventH *event.Handler,
+	qrH *qr.Handler,
+	upgradeH *upgrade.Handler,
+	coachH *coach.Handler,
+	moderationH *moderation.Handler,
+	notificationH *notification.Handler,
+	chatH *chat.Handler,
+	subscriptionH *subscription.Handler,
+	bookingH *booking.Handler,
+	nutritionistH *nutritionist.Handler,
+	adminH *admin.Handler,
+) {
+	// Public auth surface — rate-limited, no JWT.
+	authPublic := rg.Group("", middleware.AuthRateLimit())
+	authH.RegisterPublic(authPublic)
+
+	// Payment webhook — public, no JWT, and deliberately NOT rate-limited:
+	// it is HMAC-verified internally, and a provider's retry storm must not
+	// be throttled into 429s (which the provider would treat as failures).
+	webhookPublic := rg.Group("")
+	subscriptionH.RegisterPublic(webhookPublic)
+
+	// Authenticated surface — valid JWT required.
+	authed := rg.Group("", middleware.RequireAuth(jwt))
+	admin := authed.Group("/admin", middleware.RequireRole(domain.RoleAdmin))
+
+	authH.RegisterAuthed(authed)
+	userH.Register(authed)
+	discoveryH.Register(authed)
+	matchH.Register(authed)
+	eventH.Register(authed)
+	qrH.Register(authed)
+	coachH.Register(authed)
+	moderationH.Register(authed)
+	notificationH.Register(authed)
+	chatH.Register(authed)
+	subscriptionH.Register(authed)
+	bookingH.Register(authed)
+	nutritionistH.Register(authed)
+	upgradeH.RegisterUser(authed)
+	upgradeH.RegisterAdmin(admin)
+	adminH.Register(admin)
+}
+
+// checkMigrations probes the golang-migrate schema_migrations table.
+// A missing table is a warning (migrate may not have run yet); a dirty
+// state or any other error is fatal.
+func checkMigrations(database *gorm.DB, slogger *slog.Logger) {
+	var mig struct {
+		Version int64
+		Dirty   bool
+	}
+	err := database.Raw("SELECT version, dirty FROM schema_migrations LIMIT 1").Scan(&mig).Error
+	switch {
+	case err != nil && strings.Contains(err.Error(), "does not exist"):
+		slogger.Warn("schema_migrations table missing — has migrate run?")
+	case err != nil:
+		slogger.Error("migrations preflight failed", "error", err)
+		os.Exit(1)
+	case mig.Dirty:
+		slogger.Error("migrations are dirty", "version", mig.Version)
+		os.Exit(1)
+	default:
+		slogger.Info("migrations preflight ok", "version", mig.Version)
+	}
+}
+
+// discoveryUserAdapter satisfies discovery.UserRepository by projecting a
+// user.Profile into the minimal discovery.UserProfile shape. It also enriches
+// IsPremium from the live subscription tier (best-effort: a subscription
+// lookup failure must not break the feed — IsPremium stays false).
+type discoveryUserAdapter struct {
+	inner *user.PGRepository
+	sub   *subscription.Service
+}
+
+func (a *discoveryUserAdapter) FindUserByID(ctx context.Context, id uuid.UUID) (*discovery.UserProfile, error) {
+	p, err := a.inner.GetProfile(ctx, id)
+	if err != nil {
+		if errors.Is(err, user.ErrNotFound) {
+			return nil, discovery.ErrProfileNotFound
+		}
+		return nil, err
+	}
+	up := &discovery.UserProfile{
+		ID:            id,
+		Lat:           p.Lat,
+		Lng:           p.Lng,
+		Geohash:       p.Geohash,
+		WomenOnlyMode: p.WomenOnlyMode,
+		Birthdate:     p.Birthdate,
+		FitnessLevel:  p.FitnessLevel,
+	}
+	if p.DisplayName != nil {
+		up.Name = *p.DisplayName
+	}
+	if p.Bio != nil {
+		up.Bio = *p.Bio
+	}
+	up.IsPremium = a.sub.IsPremium(ctx, id) // best-effort; IsPremium swallows lookup errors → false
+	return up, nil
+}
+
+// discoveryQuotaAdapter decorates *discovery.PGRepository: it promotes the 8
+// non-quota methods unchanged and overrides only GetDailyQuota / IncrementSwipes
+// to delegate to *subscription.Service, which now OWNS daily_quotas.
+//
+// discovery.PGRepository's swipes-derived GetDailyQuota / no-op IncrementSwipes
+// are intentionally bypassed here and are no-longer-reached but retained for
+// compile-time interface satisfaction (minimal-blast-radius mandate).
+type discoveryQuotaAdapter struct {
+	*discovery.PGRepository
+	sub *subscription.Service
+}
+
+func (a *discoveryQuotaAdapter) GetDailyQuota(
+	ctx context.Context, userID uuid.UUID, day time.Time,
+) (*discovery.DailyQuota, error) {
+	q, err := a.sub.QuotaSnapshot(ctx, userID, day)
+	if err != nil {
+		return nil, err // propagate: a swipe must not silently bypass quota
+	}
+	return &discovery.DailyQuota{
+		Swipes:     q.SwipesUsed,
+		Superlikes: q.SuperlikesUsed,
+		IsPremium:  q.IsPremium,
+	}, nil
+}
+
+func (a *discoveryQuotaAdapter) IncrementSwipes(
+	ctx context.Context, userID uuid.UUID, day time.Time, isSuperlike bool,
+) error {
+	return a.sub.IncrementQuota(ctx, userID, day, isSuperlike)
+}
+
+// matchNotifierAdapter satisfies discovery.MatchNotifier by persisting a
+// notification (and best-effort push) for both matched users via the
+// notification service. The match record itself is created inside
+// discovery.Service.Swipe via the DiscoveryRepository.
+type matchNotifierAdapter struct {
+	notif *notification.Service
+	log   *slog.Logger
+}
+
+func (a *matchNotifierAdapter) NotifyMatch(ctx context.Context, userAID, userBID, matchID uuid.UUID) error {
+	for _, uid := range [2]uuid.UUID{userAID, userBID} {
+		other := userBID
+		if uid == userBID {
+			other = userAID
+		}
+		if err := a.notif.Notify(ctx, uid, string(domain.NotifMatch), map[string]any{
+			"match_id": matchID,
+			"user_id":  other,
+		}); err != nil {
+			a.log.Error("match notify failed", "user_id", uid, "match_id", matchID, "error", err)
+		}
+	}
+	return nil
+}
+
+// upgradeUserAdapter bridges upgrade.UserRepository to auth.PGRepository,
+// whose method names differ (FindUserByID/UpdateUser vs FindByID/Update).
+type upgradeUserAdapter struct{ inner *auth.PGRepository }
+
+func (a *upgradeUserAdapter) FindByID(ctx context.Context, id uuid.UUID) (*auth.User, error) {
+	return a.inner.FindUserByID(ctx, id)
+}
+
+func (a *upgradeUserAdapter) Update(ctx context.Context, u *auth.User) error {
+	return a.inner.UpdateUser(ctx, u)
+}
+
+// upgradeCoachAdapter field-copies between upgrade.CoachProfile and the
+// structurally identical coach.CoachProfile.
+type upgradeCoachAdapter struct{ inner *coach.PGRepository }
+
+func (a *upgradeCoachAdapter) UpsertProfile(ctx context.Context, p *upgrade.CoachProfile) error {
+	return a.inner.UpsertProfile(ctx, &coach.CoachProfile{
+		UserID:          p.UserID,
+		Specialties:     p.Specialties,
+		Certifications:  p.Certifications,
+		SessionModes:    p.SessionModes,
+		HourlyRateCents: p.HourlyRateCents,
+		Bio:             p.Bio,
+		IsActive:        p.IsActive,
+	})
+}
+
+// upgradeNutAdapter field-copies between upgrade.NutritionistProfile and the
+// structurally identical nutritionist.NutritionistProfile.
+type upgradeNutAdapter struct{ inner *nutritionist.PGRepository }
+
+func (a *upgradeNutAdapter) UpsertProfile(ctx context.Context, p *upgrade.NutritionistProfile) error {
+	return a.inner.UpsertProfile(ctx, &nutritionist.NutritionistProfile{
+		UserID:         p.UserID,
+		Specialties:    p.Specialties,
+		Certifications: p.Certifications,
+		PlanPriceCents: p.PlanPriceCents,
+		Bio:            p.Bio,
+		IsActive:       p.IsActive,
+	})
+}
+
+// coachUserAdapter satisfies coach.UserRepository by projecting a
+// user.Profile into coach.UserInfo.
+type coachUserAdapter struct{ inner *user.PGRepository }
+
+func (a *coachUserAdapter) FindByID(ctx context.Context, id uuid.UUID) (coach.UserInfo, error) {
+	p, err := a.inner.GetProfile(ctx, id)
+	if err != nil {
+		return coach.UserInfo{}, err
+	}
+	info := coach.UserInfo{ID: id}
+	if p.DisplayName != nil {
+		info.DisplayName = *p.DisplayName
+	}
+	if p.City != nil {
+		info.City = *p.City
+	}
+	return info, nil
+}
+
+// nutritionistUserAdapter satisfies nutritionist.UserRepository by projecting a
+// user.Profile (+ primary photo) into nutritionist.UserInfo. Photo lookup is
+// best-effort: PhotoURL stays "" if the user has no photos or the lookup fails —
+// a missing avatar must not break the nutritionist list.
+type nutritionistUserAdapter struct{ inner *user.PGRepository }
+
+func (a *nutritionistUserAdapter) FindByID(ctx context.Context, id uuid.UUID) (nutritionist.UserInfo, error) {
+	p, err := a.inner.GetProfile(ctx, id)
+	if err != nil {
+		return nutritionist.UserInfo{}, err
+	}
+	info := nutritionist.UserInfo{ID: id}
+	if p.DisplayName != nil {
+		info.DisplayName = *p.DisplayName
+	}
+	if p.City != nil {
+		info.City = *p.City
+	}
+	if photos, perr := a.inner.GetPhotos(ctx, id); perr == nil {
+		for _, ph := range photos {
+			if ph.IsPrimary {
+				info.PhotoURL = ph.URL
+				break
+			}
+		}
+		if info.PhotoURL == "" && len(photos) > 0 {
+			info.PhotoURL = photos[0].URL // photos are ordered position ASC
+		}
+	}
+	return info, nil
+}

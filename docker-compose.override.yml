@@ -1,0 +1,7 @@
+# Local dev override: the bundled postgres does not need a host port —
+# the api and migrate services reach it over the compose network as
+# `postgres:5432`. Dropping the host mapping avoids clashing with any
+# Postgres already running on the host's port 5432.
+# services:
+#   postgres:
+#     ports: !reset []
