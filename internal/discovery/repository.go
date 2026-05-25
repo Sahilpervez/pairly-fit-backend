@@ -2,9 +2,12 @@ package discovery
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
+	"github.com/pairly/fit-backend/internal/domain"
 	"gorm.io/gorm"
 )
 
@@ -20,6 +23,30 @@ type DiscoveryRepository interface {
 	CreateConversation(ctx context.Context, conv *Conversation) error
 	GetBoost(ctx context.Context, userID uuid.UUID) (*Boost, error)
 	CreateBoost(ctx context.Context, boost *Boost) error
+	ListCandidates(ctx context.Context, viewerID uuid.UUID, q CandidateQuery) ([]CandidateRow, error)
+	GetActiveBoostedUserIDs(ctx context.Context) ([]uuid.UUID, error)
+}
+
+// CandidateQuery holds filters for the discovery candidate query.
+// An empty Hashes slice means no geohash filter (global search).
+type CandidateQuery struct {
+	Hashes    []string
+	MinAge    *int
+	MaxAge    *int
+	WomenOnly bool
+	Limit     int
+}
+
+// CandidateRow is one row returned by ListCandidates.
+type CandidateRow struct {
+	UserID       uuid.UUID  `gorm:"column:user_id"`
+	DisplayName  *string    `gorm:"column:display_name"`
+	Bio          *string    `gorm:"column:bio"`
+	Birthdate    *time.Time `gorm:"column:birthdate"`
+	Lat          *float64   `gorm:"column:lat"`
+	Lng          *float64   `gorm:"column:lng"`
+	FitnessLevel string     `gorm:"column:fitness_level"`
+	PhotoURL     *string    `gorm:"column:photo_url"`
 }
 
 // Swipe maps to the swipes table.
@@ -149,4 +176,62 @@ func (r *PGRepository) GetBoost(ctx context.Context, userID uuid.UUID) (*Boost, 
 
 func (r *PGRepository) CreateBoost(ctx context.Context, boost *Boost) error {
 	return r.db.WithContext(ctx).Create(boost).Error
+}
+
+// GetActiveBoostedUserIDs returns the user IDs of every currently-active boost.
+func (r *PGRepository) GetActiveBoostedUserIDs(ctx context.Context) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	if err := r.db.WithContext(ctx).
+		Table("boosts").
+		Where("expires_at > ?", time.Now()).
+		Pluck("user_id", &ids).Error; err != nil {
+		return nil, fmt.Errorf("getting boosted user ids: %w", err)
+	}
+	return ids, nil
+}
+
+// ListCandidates returns discoverable, non-banned, not-self, not-already-swiped
+// candidate profiles. With Hashes set, results are scoped to those geohash cells;
+// with Hashes empty, the query is global (used by the service's fallback tiers).
+// Pulls the primary photo via a LATERAL join to avoid N+1.
+func (r *PGRepository) ListCandidates(ctx context.Context, viewerID uuid.UUID, q CandidateQuery) ([]CandidateRow, error) {
+	limit := q.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+
+	query := r.db.WithContext(ctx).
+		Table("profiles p").
+		Select("p.user_id, p.display_name, p.bio, p.birthdate, p.lat, p.lng, p.fitness_level, ph.url AS photo_url").
+		Joins("JOIN users u ON u.id = p.user_id").
+		Joins("LEFT JOIN LATERAL (SELECT url FROM photos WHERE user_id = p.user_id ORDER BY is_primary DESC, position ASC LIMIT 1) ph ON true").
+		Where("u.is_banned = false AND u.deleted_at IS NULL").
+		Where("p.is_discoverable = true AND p.onboarding_completed = true").
+		Where("p.user_id <> ?", viewerID).
+		Where("p.user_id NOT IN (?)",
+			r.db.Table("swipes").Select("target_id").Where("swiper_id = ?", viewerID))
+
+	if len(q.Hashes) > 0 {
+		query = query.Where("p.location_geohash = ANY(?)", pq.Array(q.Hashes))
+	}
+	if q.MinAge != nil {
+		// To be at least MinAge years old: birthdate <= today minus MinAge years.
+		query = query.Where("p.birthdate <= ?", time.Now().AddDate(-*q.MinAge, 0, 0))
+	}
+	if q.MaxAge != nil {
+		// To be at most MaxAge years old: birthdate > today minus (MaxAge+1) years.
+		query = query.Where("p.birthdate > ?", time.Now().AddDate(-(*q.MaxAge + 1), 0, 0))
+	}
+	if q.WomenOnly {
+		query = query.Where("p.women_only_mode = true AND u.verified_gender = ?",
+			string(domain.GenderFemale))
+	}
+
+	query = query.Order("u.last_seen_at DESC NULLS LAST, p.created_at DESC").Limit(limit)
+
+	var rows []CandidateRow
+	if err := query.Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("listing candidates: %w", err)
+	}
+	return rows, nil
 }

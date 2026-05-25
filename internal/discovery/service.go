@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"math"
+	"sort"
 	"time"
 
 	"github.com/google/uuid"
@@ -71,12 +73,12 @@ func NewService(repo DiscoveryRepository, userRepo UserRepository, matchRepo Mat
 func (s *Service) GetFeed(ctx context.Context, viewerID uuid.UUID, params FeedParams) ([]DiscoveryCard, error) {
 	viewer, err := s.userRepo.FindUserByID(ctx, viewerID)
 	if err != nil {
-		if errors.Is(err, ErrProfileNotFound) {
-			// A profile-less user has no candidates and cannot be matched —
-			// an empty feed is the truthful representation, not an error.
-			return []DiscoveryCard{}, nil
+		if !errors.Is(err, ErrProfileNotFound) {
+			return nil, err
 		}
-		return nil, err
+		// A profile-less viewer still gets a non-empty feed: synthesize a minimal
+		// viewer so buildFeedCards' Tier-3 fallback returns global candidates.
+		viewer = &UserProfile{ID: viewerID}
 	}
 
 	centerHash := ""
@@ -86,9 +88,9 @@ func (s *Service) GetFeed(ctx context.Context, viewerID uuid.UUID, params FeedPa
 		centerHash = geohash.EncodeWithPrecision(*viewer.Lat, *viewer.Lng, 5)
 	}
 
-	neighbors := getNeighborHashes(centerHash)
-	if centerHash == "" {
-		neighbors = []string{""}
+	var neighbors []string
+	if centerHash != "" {
+		neighbors = getNeighborHashes(centerHash)
 	}
 
 	// Get boosted user IDs
@@ -106,20 +108,125 @@ func (s *Service) GetFeed(ctx context.Context, viewerID uuid.UUID, params FeedPa
 }
 
 func (s *Service) getBoostedUserIDs(ctx context.Context) ([]uuid.UUID, error) {
-	// In a full implementation this would query the boosts table.
-	// For now return empty.
-	return nil, nil
+	return s.repo.GetActiveBoostedUserIDs(ctx)
 }
 
+// buildFeedCards assembles the discovery feed via a 3-tier fallback so the
+// viewer is never given an empty deck when any discoverable user exists:
+//   - Tier 1: candidates in the viewer's 9-cell geohash neighborhood,
+//     honoring caller filters (age, women-only-when-applicable).
+//   - Tier 2: when Tier 1 is short, drop the geohash filter (global) but
+//     keep user-provided filters.
+//   - Tier 3: floor for remote/unfiltered cases — drop user-provided
+//     filters too. Safety filters (self / already-swiped / banned /
+//     deleted / discoverable / onboarded) are NEVER relaxed.
+//
+// Boosted users are promoted to the front via a stable Go-side sort.
 func (s *Service) buildFeedCards(ctx context.Context, viewer *UserProfile, hashes []string, params FeedParams, boostedIDs []uuid.UUID) ([]DiscoveryCard, error) {
-	// Placeholder: in a real implementation this queries user profiles
-	// filtered by geohash neighbors, age range, interests, and swiping history.
-	// The women-only filter logic is applied based on viewer.VerifiedGender.
-	_ = viewer
-	_ = hashes
-	_ = params
-	_ = boostedIDs
-	return []DiscoveryCard{}, nil
+	limit := params.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+
+	womenOnly := viewer.WomenOnlyMode && viewer.VerifiedGender == string(domain.GenderFemale)
+	boostedSet := make(map[uuid.UUID]struct{}, len(boostedIDs))
+	for _, id := range boostedIDs {
+		boostedSet[id] = struct{}{}
+	}
+
+	cards := make([]DiscoveryCard, 0, limit)
+	seen := make(map[uuid.UUID]struct{}, limit)
+
+	// Tier 1 — local (skipped when viewer has no geohash).
+	if len(hashes) > 0 {
+		rows, err := s.repo.ListCandidates(ctx, viewer.ID, CandidateQuery{
+			Hashes: hashes, MinAge: params.MinAge, MaxAge: params.MaxAge,
+			WomenOnly: womenOnly, Limit: limit,
+		})
+		if err != nil {
+			return nil, err
+		}
+		appendCandidateCards(&cards, seen, rows, viewer, boostedSet, limit)
+	}
+
+	// Tier 2 — global, preserving caller filters.
+	if len(cards) < limit {
+		rows, err := s.repo.ListCandidates(ctx, viewer.ID, CandidateQuery{
+			MinAge: params.MinAge, MaxAge: params.MaxAge,
+			WomenOnly: womenOnly, Limit: limit * 2,
+		})
+		if err != nil {
+			return nil, err
+		}
+		appendCandidateCards(&cards, seen, rows, viewer, boostedSet, limit)
+	}
+
+	// Tier 3 — never-empty floor: drop caller filters, keep only safety filters.
+	if len(cards) == 0 {
+		rows, err := s.repo.ListCandidates(ctx, viewer.ID, CandidateQuery{Limit: limit})
+		if err != nil {
+			return nil, err
+		}
+		appendCandidateCards(&cards, seen, rows, viewer, boostedSet, limit)
+	}
+
+	// Stable promotion: boosted candidates first; relative order otherwise preserved.
+	sort.SliceStable(cards, func(i, j int) bool { return cards[i].IsBoosted && !cards[j].IsBoosted })
+	return cards, nil
+}
+
+// appendCandidateCards projects CandidateRow → DiscoveryCard and appends up to
+// limit, deduping against the shared seen set so the 3 tiers can be chained
+// without surfacing the same user twice.
+func appendCandidateCards(cards *[]DiscoveryCard, seen map[uuid.UUID]struct{}, rows []CandidateRow, viewer *UserProfile, boostedSet map[uuid.UUID]struct{}, limit int) {
+	for _, row := range rows {
+		if len(*cards) >= limit {
+			return
+		}
+		if _, ok := seen[row.UserID]; ok {
+			continue
+		}
+		seen[row.UserID] = struct{}{}
+
+		card := DiscoveryCard{
+			UserID:       row.UserID,
+			Age:          calcAge(row.Birthdate),
+			FitnessLevel: row.FitnessLevel,
+			Interests:    []string{},
+			Photos:       []string{},
+			DistanceKm:   haversineKm(viewer.Lat, viewer.Lng, row.Lat, row.Lng),
+		}
+		if row.DisplayName != nil {
+			card.Name = *row.DisplayName
+		}
+		if row.Bio != nil {
+			card.Bio = *row.Bio
+		}
+		if row.PhotoURL != nil && *row.PhotoURL != "" {
+			card.Photos = []string{*row.PhotoURL}
+		}
+		if _, boosted := boostedSet[row.UserID]; boosted {
+			card.IsBoosted = true
+		}
+		*cards = append(*cards, card)
+	}
+}
+
+// haversineKm returns the great-circle distance in kilometres between two
+// (lat,lng) points; returns 0 when either side is missing coordinates.
+func haversineKm(viewLat, viewLng, candLat, candLng *float64) float64 {
+	if viewLat == nil || viewLng == nil || candLat == nil || candLng == nil {
+		return 0
+	}
+	const earthRadiusKm = 6371.0
+	lat1 := *viewLat * math.Pi / 180
+	lat2 := *candLat * math.Pi / 180
+	dLat := (*candLat - *viewLat) * math.Pi / 180
+	dLng := (*candLng - *viewLng) * math.Pi / 180
+	a := math.Sin(dLat/2)*math.Sin(dLat/2) +
+		math.Cos(lat1)*math.Cos(lat2)*math.Sin(dLng/2)*math.Sin(dLng/2)
+	c := 2 * math.Atan2(math.Sqrt(a), math.Sqrt(1-a))
+	return earthRadiusKm * c
 }
 
 func getNeighborHashes(hash string) []string {
@@ -290,15 +397,3 @@ func calcAge(birthdate *time.Time) int {
 	return age
 }
 
-func filterWomenOnly(viewer *UserProfile, cards []DiscoveryCard) []DiscoveryCard {
-	if viewer.VerifiedGender != string(domain.GenderFemale) || !viewer.WomenOnlyMode {
-		var filtered []DiscoveryCard
-		for _, c := range cards {
-			// Hide users where women_only_mode=true AND verified_gender=female
-			// These are returned via separate "who liked me" premium feature.
-			filtered = append(filtered, c)
-		}
-		return filtered
-	}
-	return cards
-}
