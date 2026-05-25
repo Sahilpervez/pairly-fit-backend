@@ -2,7 +2,7 @@
 name: pixel
 description: React frontend agent. Builds, refactors, and hardens UI components with correct rendering patterns, loading/error states, and clean JSX. Use when UI changes, new components, or frontend refactors are needed.
 tools: Read, Write, Edit, Grep, Glob, Bash
-model: inherit
+model: sonnet
 permissionMode: bypassPermissions
 maxTurns: 20
 memory: project

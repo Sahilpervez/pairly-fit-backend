@@ -118,12 +118,26 @@ definitions:
     required:
     - id_token
     type: object
+  internal_auth.PhoneFirebaseRequest:
+    properties:
+      id_token:
+        type: string
+    required:
+    - id_token
+    type: object
   internal_auth.RefreshRequest:
     properties:
       refresh_token:
         type: string
     required:
     - refresh_token
+    type: object
+  internal_auth.RequestEmailOTPRequest:
+    properties:
+      email:
+        type: string
+    required:
+    - email
     type: object
   internal_auth.SignUpRequest:
     properties:
@@ -150,6 +164,16 @@ definitions:
         type: string
       verified_gender:
         type: string
+    type: object
+  internal_auth.VerifyEmailOTPRequest:
+    properties:
+      code:
+        type: string
+      email:
+        type: string
+    required:
+    - code
+    - email
     type: object
   internal_booking.BookingResponse:
     properties:
@@ -889,6 +913,65 @@ paths:
       summary: Unban a user (admin)
       tags:
       - admin
+  /api/v1/auth/email/otp/request:
+    post:
+      consumes:
+      - application/json
+      description: Sends a verification code to the user's email. Always returns 200
+        to prevent email enumeration.
+      parameters:
+      - description: Email address
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_auth.RequestEmailOTPRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      summary: Request email OTP
+      tags:
+      - auth
+  /api/v1/auth/email/otp/verify:
+    post:
+      consumes:
+      - application/json
+      description: Verifies the one-time passcode sent to the user's email and returns
+        auth tokens
+      parameters:
+      - description: Email + OTP code
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_auth.VerifyEmailOTPRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_auth.AuthResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      summary: Verify email OTP
+      tags:
+      - auth
   /api/v1/auth/face-scan/verify:
     post:
       consumes:
@@ -1057,6 +1140,41 @@ paths:
           schema:
             $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
       summary: Login with Google
+      tags:
+      - auth
+  /api/v1/auth/phone/firebase:
+    post:
+      consumes:
+      - application/json
+      description: Verifies a Firebase phone ID token and returns auth tokens, creating
+        an account if needed
+      parameters:
+      - description: Firebase ID token
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_auth.PhoneFirebaseRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_auth.AuthResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      summary: Login with Firebase phone
       tags:
       - auth
   /api/v1/auth/refresh:

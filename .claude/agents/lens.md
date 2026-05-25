@@ -2,7 +2,7 @@
 name: lens
 description: Frontend QA agent. Writes and runs Playwright E2E tests to verify UI behaviour, catch regressions, and assert correctness across pages and flows. Use after Pixel or when test coverage is needed.
 tools: Read, Write, Edit, Grep, Glob, Bash
-model: inherit
+model: sonnet
 permissionMode: bypassPermissions
 maxTurns: 20
 memory: project

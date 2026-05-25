@@ -2,7 +2,7 @@
 name: quill
 description: Writes implementation specs, file-by-file plans, acceptance criteria, and test strategy from Atlas designs or user requests. Use proactively before coding non-trivial changes.
 tools: Read, Grep, Glob
-model: inherit
+model: sonnet
 permissionMode: plan
 maxTurns: 40
 memory: project

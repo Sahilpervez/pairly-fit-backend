@@ -72,31 +72,68 @@ type OAuthClaims struct {
 
 // User maps to the users table.
 type User struct {
-	ID              uuid.UUID  `gorm:"type:uuid;primary_key;default:gen_random_uuid()"`
-	Email           string    `gorm:"uniqueIndex;not null"`
-	PasswordHash    *string   `gorm:"column:password_hash"`
-	OAuthProvider   *string   `gorm:"column:oauth_provider"`
-	OAuthSubject    *string   `gorm:"column:oauth_subject"`
-	VerifiedGender  string    `gorm:"column:verified_gender;not null;default:'unverified'"`
+	ID               uuid.UUID  `gorm:"type:uuid;primary_key;default:gen_random_uuid()"`
+	Email            *string    `gorm:"column:email"`
+	Phone            *string    `gorm:"column:phone"`
+	PhoneVerified    bool       `gorm:"column:phone_verified;not null;default:false"`
+	PhoneVerifiedAt  *time.Time `gorm:"column:phone_verified_at"`
+	PasswordHash     *string    `gorm:"column:password_hash"`
+	OAuthProvider    *string    `gorm:"column:oauth_provider"`
+	OAuthSubject     *string    `gorm:"column:oauth_subject"`
+	VerifiedGender   string     `gorm:"column:verified_gender;not null;default:'unverified'"`
 	GenderVerifiedAt *time.Time `gorm:"column:gender_verified_at"`
-	Role            string    `gorm:"not null;default:'user'"`
-	IsEmailVerified bool     `gorm:"column:is_email_verified;not null;default:false"`
-	IsBanned        bool      `gorm:"column:is_banned;not null;default:false"`
-	LastSeenAt      *time.Time `gorm:"column:last_seen_at"`
-	CreatedAt       time.Time `gorm:"not null;default:now()"`
-	UpdatedAt       time.Time `gorm:"not null;default:now()"`
-	DeletedAt       *time.Time `gorm:"index"`
+	Role             string     `gorm:"not null;default:'user'"`
+	IsEmailVerified  bool       `gorm:"column:is_email_verified;not null;default:false"`
+	IsBanned         bool       `gorm:"column:is_banned;not null;default:false"`
+	LastSeenAt       *time.Time `gorm:"column:last_seen_at"`
+	CreatedAt        time.Time  `gorm:"not null;default:now()"`
+	UpdatedAt        time.Time  `gorm:"not null;default:now()"`
+	DeletedAt        *time.Time `gorm:"index"`
 }
 
 func (u *User) ToResponse() *UserResponse {
+	email := ""
+	if u.Email != nil {
+		email = *u.Email
+	}
 	return &UserResponse{
 		ID:             u.ID,
-		Email:          u.Email,
+		Email:          email,
 		Role:           u.Role,
 		VerifiedGender: u.VerifiedGender,
 		IsPremium:      u.Role == string(domain.RoleAdmin) || u.Role == string(domain.RoleCoach) || u.Role == string(domain.RoleNutritionist),
 		CreatedAt:      u.CreatedAt,
 	}
+}
+
+// EmailOTP maps to the email_otps table.
+type EmailOTP struct {
+	ID         uuid.UUID  `gorm:"type:uuid;primary_key;default:gen_random_uuid()"`
+	UserID     uuid.UUID  `gorm:"column:user_id;not null"`
+	CodeHash   string     `gorm:"column:code_hash;not null"`
+	ExpiresAt  time.Time  `gorm:"column:expires_at;not null"`
+	ConsumedAt *time.Time `gorm:"column:consumed_at"`
+	Attempts   int        `gorm:"column:attempts;not null;default:0"`
+	CreatedAt  time.Time  `gorm:"column:created_at;not null;default:now()"`
+}
+
+// TableName returns the explicit table name for GORM.
+func (EmailOTP) TableName() string { return "email_otps" }
+
+// RequestEmailOTPRequest is the payload for requesting an email OTP.
+type RequestEmailOTPRequest struct {
+	Email string `json:"email" validate:"required,email"`
+}
+
+// VerifyEmailOTPRequest is the payload for verifying an email OTP.
+type VerifyEmailOTPRequest struct {
+	Email string `json:"email" validate:"required,email"`
+	Code  string `json:"code"  validate:"required"`
+}
+
+// PhoneFirebaseRequest is the payload for phone login via Firebase.
+type PhoneFirebaseRequest struct {
+	IDToken string `json:"id_token" validate:"required"`
 }
 
 // RefreshToken maps to the refresh_tokens table.

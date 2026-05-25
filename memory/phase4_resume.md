@@ -11,33 +11,103 @@ metadata:
 
 Working dir: `/home/sahilpervez/Desktop/work/pairly-fit-backend`. Module `github.com/pairly/fit-backend`. Go 1.26 host. Gin + GORM + Postgres + Supabase + JWT(HS256) + FCM + swaggo + Docker. Not a git repo; all changes live on disk, nothing committed.
 
-## Progress (2026-05-17)
+## Progress (2026-05-24)
 
 | Phase | Status |
 |---|---|
 | Phase 3 (9 domains wired) | ✅ COMPLETE & docker-verified |
 | 4.1 notification | ✅ COMPLETE & verified |
 | 4.2 chat | ✅ COMPLETE & verified (upload e2e env-blocked: no `pairly-fit-media` Supabase bucket — not a code defect) |
-| 4.2b discovery bugs #3+#4 | ✅ COMPLETE & verified (swipe→match→chat works API-native) |
+| 4.2b discovery bugs #3+#4 | ✅ COMPLETE & verified |
 | 4.3 subscription | ✅ COMPLETE & verified |
-| 4.4 booking | ✅ COMPLETE & verified. `internal/booking/{model,dto,repository,service,handler}.go` + main.go wiring (repo L114, svc L140 `booking.NewService(bookingRepo,notifSvc,slogger)`, handler L156, wireRoutes). `HasConfirmedDietPlanAccess` on `booking.PGRepository` structurally satisfies `nutritionist.BookingAccessChecker` — the 4.5 seam, DB-verified EXISTS flips false→true after confirm. Status machine (conditional `UPDATE...WHERE id=? AND status=?`; confirm/complete provider-only→403, double/illegal→409, non-participant→404), Jitsi create-time online-only, diet_plan provider server-derived (client value ignored), `notifSvc` passed directly (no adapter). 9/9 smoke PASS (1–5 @trace, 6–9 direct after trace Bash-revoked again — see note). No 4.4 defects. 0 panics, structured slog, build/vet 0. Docs `docs/phase4.4-booking-{design,spec}.md`. |
-| 4.5 nutritionist | ✅ COMPLETE & verified. `internal/nutritionist/{service,repository,handler(NEW)}.go` + main.go wiring. 4 sentinels, `ListNutritionists` (mirrors coach.ListCoaches), 8 routes. Purchase-gate seam verified e2e (403 no booking → 200 after confirmed booking). Role-gate type-assertion fix applied. Docs `docs/phase4.5-nutritionist-{design,spec}.md`. |
-| 4.6 admin | ✅ COMPLETE & verified (2026-05-18). `internal/admin/handler.go` NEW (5 routes, `writeAdminError`, NO in-handler role check — 403 via existing `RequireRole(admin)` group) + 7 main.go wiring edits (`admin` import sorts first, repo/svc/handler/wireRoutes). atlas/quill/forge cycle all clean (no truncation); trace Bash-revoked at step 6→7 (documented pattern) → parent took over steps 3–10. ALL PASS: non-admin→403, no-token→401, list 200 (+q/limit/offset), ban→204→is_banned=true→unban 204, bad-uuid→400, random-uuid idempotent 204 (by design, repo has no RowsAffected check), reports 200, resolve→204 (status moves) / bogus→422 / bad-uuid→400, regression `/admin/upgrade-requests/*` still 200 on shared group, 0 panics, no 5xx, build/vet 0. No defects. 2 known out-of-scope items remain (idempotent-204 unknown-id; dto.go report-status vocab inconsistency) — documented, need explicit opt-in. Docs `docs/phase4.6-admin-{design,spec}.md`. |
-| 4.7 swagger sweep + adapter swap | ✅ COMPLETE & verified (2026-05-18). **Adapter swap**: `matchNotifierAdapter` (was a `match_notify_stub` log) now holds `notif *notification.Service` and calls `notif.Notify(...,domain.NotifMatch,...)` for both matched users; `notifSvc` construction moved above the adapters block in main.go. **Swagger sweep**: fixed 60+ phantom `httpx.ErrorResponse`→`httpx.AppError` (chat/notification/subscription/booking handlers); 5 phantom `httpx.envelope`/`httpx.PaginatedResponse` `@Success` refs → concrete DTOs (`[]ConversationResponse`, `[]MessageResponse`, `[]NotificationResponse`, `PaginatedUsers`, `PaginatedReports`); added 8 missing `@Router/@Summary/...` swagger blocks to `internal/nutritionist/handler.go` (had none). `swag init` regenerates clean → `docs/{docs.go,swagger.json,swagger.yaml}` (55 paths, every 4.1–4.6 endpoint present incl. nutritionists/diet-plans). VERIFIED docker: healthz/readyz 200, `/swagger/doc.json`+UI 200, mutual swipe→match creates 2 `notifications` rows kind='match' surfaced via `GET /notifications` (adapter swap proven live), 0 panics, no 5xx, build/vet 0. Done directly (mechanical codegen+swap — dev-team cycle adds no value). |
+| 4.4 booking | ✅ COMPLETE & verified (2026-05-17). `HasConfirmedDietPlanAccess` on `booking.PGRepository` satisfies `nutritionist.BookingAccessChecker` (the 4.5 seam). Docs `docs/phase4.4-booking-{design,spec}.md`. |
+| 4.5 nutritionist | ✅ COMPLETE & verified. Docs `docs/phase4.5-nutritionist-{design,spec}.md`. |
+| 4.6 admin | ✅ COMPLETE & verified (2026-05-18). 5 routes, 403 via existing `RequireRole(admin)` group. Docs `docs/phase4.6-admin-{design,spec}.md`. |
+| 4.7 swagger sweep + adapter swap | ✅ COMPLETE & verified (2026-05-18). `matchNotifierAdapter` now lives (calls `notif.Notify(...,domain.NotifMatch,...)`); 60+ phantom httpx refs fixed; nutritionist handler got 8 missing swagger blocks; `docs/{docs.go,swagger.json,swagger.yaml}` regenerated (55 paths). |
+| **Post-4.7 auth-OTP** (NEW 2026-05-23/24) | **✅ COMPLETE & docker-verified by @trace 2026-05-24** — see section below. |
 
-`go build ./...` ✅ and `go vet ./...` ✅ as of the 2026-05-18 bug-fix sweep. Docker down, `pg_data` preserved.
+`go build ./...` ✅, `go vet ./...` ✅, `go test ./...` ✅ (fresh, count=1: email 0.007s, auth 0.027s), `go mod tidy` stable. Docker boot 12/12 migrations applied; tear-down preserves `pg_data`.
 
-## NEXT ACTION
-**🎉 PHASE 4 COMPLETE — all sub-phases 4.1–4.7 done & docker-verified (2026-05-18). Tasks #5–#12 all completed. Full bug ledger (#1,2,5,6,7,8,9,10,11,12) cleared & verified. `go build ./...`=0, `go vet ./...`=0. Swagger regenerated (`docs/{docs.go,swagger.json,swagger.yaml}`, 55 paths, every endpoint present). Docker down, pg_data preserved.**
+## NEXT ACTION (2026-05-24, post-trace)
+**Await user direction.** The auth-OTP feature is verified end-to-end and the two flagged risks are addressed (R1 documented, R2 hardened with operator checklist). No new defects. Nothing else queued.
 
-**All previously-documented out-of-scope items NOW RESOLVED & docker-verified (2026-05-18, user requested):**
-- ✅ admin unknown-id 404: `internal/admin/repository.go` BanUser/UnbanUser/ResolveReport now check `res.RowsAffected==0 → admin.ErrNotFound` (writeAdminError maps →404). Verified: random-uuid ban/unban/resolve→404, real user ban→204.
-- ✅ admin status-vocab/unused-DTO: `listUsers`/`listReports` now `c.ShouldBindQuery(&ListUsersRequest/ListReportsRequest)` + `validator.Validate` (removed raw `c.Query`/`strconv`, dropped `strconv` import). `?status=bogus`→422, valid/empty→200, `?limit=abc`→400.
-- ✅ subscription webhook off rate-limit: main.go wireRoutes — webhook now on a separate un-throttled `webhookPublic := rg.Group("")` (auth public stays rate-limited). Verified: 12 rapid webhook calls all 400 (HMAC), never 429.
-- ✅ checkout tier=free → 422: `subscription/dto.go` `CheckoutRequest.Tier` tag `binding:`→`validate:` (handler already calls validator.Validate→422). Verified: free/bogus/missing→422, plus→201.
-0 panics, no 5xx, build/vet 0, docker down.
+## Discovery feed algorithm — IMPLEMENTED & docker-verified (2026-05-24, user request: "never empty, distance-tolerant")
+Previously `internal/discovery/service.go` `getBoostedUserIDs` + `buildFeedCards` were stubs returning empty; `GET /api/v1/discovery/feed` returned `[]` for every user. Now:
 
-No pending Phase 4 work and no Phase 5 defined in `docs/phase4-plan.md`, and the documented decision-items are now closed — **await user direction**.
+**repository.go** — added `ListCandidates(ctx, viewerID, CandidateQuery)` + `GetActiveBoostedUserIDs(ctx)` (also added to the `DiscoveryRepository` interface; `discoveryQuotaAdapter` satisfies via embedded `*PGRepository` → no main.go change). Single SQL: `profiles p JOIN users u LEFT JOIN LATERAL primary photo`. Hard safety filters (NEVER relaxed): `u.is_banned=false AND u.deleted_at IS NULL AND p.is_discoverable=true AND p.onboarding_completed=true AND p.user_id <> viewer AND p.user_id NOT IN swipes(swiper=viewer)`. Optional via `CandidateQuery`: geohash `ANY(?)` (`pq.Array`), birthdate window for min/max age, women-only (`p.women_only_mode=true AND u.verified_gender='female'`). Order: `u.last_seen_at DESC NULLS LAST, p.created_at DESC`.
+
+**service.go** — `buildFeedCards` now does a **3-tier fallback** to guarantee never-empty when any discoverable user exists:
+- T1 local: 9-cell geohash neighborhood + caller filters
+- T2 global: drop geohash, keep caller filters
+- T3 floor: drop caller filters too (only safety filters remain)
+
+Boosted users get a stable Go-side promotion to the front. Haversine `distance_km` when both sides have lat/lng (else 0). `GetFeed` no longer early-returns empty for profile-less viewers — it synthesizes `UserProfile{ID:viewerID}` and lets T3 fall through. `getBoostedUserIDs` and the `boosts` query are now real. Removed unused `filterWomenOnly` (logic moved into SQL); `calcAge` now actually used.
+
+**Verified scenarios:** (a) no-profile viewer → 2 cards via T3; (b) London viewer w/ only LA candidates → 2 cards via T2 with `distance_km=8755` (correct great-circle); (c) `?min_age=99&max_age=99` → 2 cards via T3; (d) self/banned/already-swiped all correctly excluded; 0 panics, build/vet 0.
+
+**Known follow-ups (out of scope of this fix):**
+- `DiscoveryCard.Interests` always `[]` — needs a `user_interests` join when the table is populated.
+- Handler accepts `?radius_km` and `?cursor` but the new algorithm ignores them (geohash neighbors already encode the local radius; cursor pagination not yet implemented).
+
+## Trace verification — auth-OTP (2026-05-24)
+Punch list (all PASS unless noted):
+- Docker boot: clean build, all containers healthy, `schema_migrations` at version 12 (000001–000012 applied on first start).
+- `POST /auth/email/otp/request`: unknown email → 200 `{}` no log (T3), existing → 200 + stub log line `email otp (stub) to=... code=NNNNNN` (T2), already-`is_email_verified` → 200 no log no new row (T12), bad body → 400 (T4), missing email → 422 (T5), invalid email → 422 (T6).
+- `POST /auth/email/otp/verify`: wrong code → 400 + `attempts++` (T7), hits MaxAttempts=5 cap, attempt 6 returns 400 *without* incrementing (DB shows attempts=5 — early-return path), correct code after cap → still 400 (T9), bad body → 400, missing code → 422, unknown email → 400 (T7e), correct code → 200 with tokens + `email_otps.consumed_at` set + `users.is_email_verified=t` (T11), re-request → prior OTP consumed + new row attempts=0 (T10).
+- `POST /auth/phone/firebase`: empty `id_token` → 422 (T13), malformed JSON → 401 (T14), empty `phone_number` → 400 (T15), new phone → creates phone-only user (`email IS NULL`, `phone_verified=t`, `phone_verified_at` set, role=user), returns 200 + `user.email:""` (T16), repeat phone → finds existing, same `user.id`, no new row (T17, count=1).
+- Email-pointer cascade no-regressions: existing signup → 201 (T18), login → 200 (T19), `/auth/me` with phone-only token → 200 with `email:""` (T20b), admin `/admin/users` list with NULL-email row present → 200, NULL renders as `""` via GORM scan (T21, 53 rows).
+- `go test ./...` (count=1): PASS.
+- Stub-gating: `StubFirebaseVerifier.Verify` checks `os.Getenv("APP_ENV") != "development"` and errors out — code path read-verified (`internal/auth/firebase.go:64`).
+
+### R1 — SMTP goroutine leak: DOCUMENTED, no code fix
+- Confirmed scope: leak is bounded by stdlib `net.Dial` + OS TCP connect timeout (~75s default on Linux, up to a few minutes under retries). Worst-case lifetime: minutes, not unbounded.
+- A one-line fix is not possible: `net/smtp.SendMail` is not context-aware and cannot be hooked without reimplementing the full SMTP handshake (Hello/StartTLS/Auth/Mail/Rcpt/Data/Quit) over `net.DialContext`. Rejected per spec §risks (low-volume OTP path, anti-enumeration + 10/min IP rate-limit upstream).
+- Action taken: expanded the comment block above `(*SMTPEmailer).SendOTP` (`internal/email/email.go`) documenting the bounded leak, the volume context, and the explicit reason the context-aware rewrite was rejected. Future maintainers will see the trade-off without re-deriving it.
+
+### R2 — Down-migration data loss: CONFIRMED + HARDENED
+- Failure mode reproduced live: with one phone-only user (email IS NULL) present, running the 000012 down SQL inside a `BEGIN ... ROLLBACK` fails at `ALTER TABLE users ALTER COLUMN email SET NOT NULL` with `ERROR: column "email" of relation "users" contains null values`. Statements before that point (table/index drops) succeed and would commit absent the failure-stop — the SQL is *not* fully transactional under golang-migrate's runner (it applies statement-by-statement), so a partial-failure dirty state is a real concern.
+- Action taken: added a prominent `ROLLBACK CAVEAT` comment block at the top of `migrations/000012_add_phone_and_email_otp.down.sql` with: (a) the exact error text, (b) an audit query to find affected rows, (c) two remediation options with their trade-offs (`DELETE` = hard discard incl. cascading rows, `UPDATE ... 'disabled-'||id||'@invalid'` = quarantine but preserve), (d) a note that duplicate non-NULL emails would also fail the UNIQUE constraint. Verified the recommended UPDATE clears the offending row (T-R2-verify, `UPDATE 1` then `count=0`). The migration itself remains non-destructive — operator must explicitly run the cleanup.
+
+### Files touched by trace (uncommitted, like everything in this branch)
+- `internal/email/email.go` — expanded R1 risk comment (no code change).
+- `migrations/000012_add_phone_and_email_otp.down.sql` — added R2 operator checklist comment (no SQL change).
+- `docs/{docs.go,swagger.json,swagger.yaml}` — regenerated with `swag init -g cmd/api/main.go --output docs --parseDependency --parseInternal` (the bare `swag init` form failed on `notification.NotificationResponse`'s `json.RawMessage` — pre-existing parse-depth limitation unrelated to OTP work). Confirmed `/api/v1/auth/email/otp/{request,verify}` and `/api/v1/auth/phone/firebase` present in swagger.json.
+
+### Observations worth flagging but NOT defects
+- `/api/v1/profile/me` returns 404 for a brand-new phone-only user. This is correct — `profile` is a separate domain that requires onboarding; the auth user record exists, but no `profile` row does yet. Confirmed via `/api/v1/auth/me` which returns 200 with `email:""`.
+- The 10/min in-memory auth rate-limit is shared across all the new endpoints (they're on `authPublic`). Mass-attempting verify will hit 429 before MaxAttempts; this is the intended belt-and-braces behavior.
+
+## POST-4.7 AUTH-OTP FEATURE — current state
+
+Added 2026-05-23 atop the "Phase 4 complete" baseline. Two new auth flows for the mobile client: backend-generated email OTP + Firebase phone (verify client ID token, find-or-create phone-keyed user). No prior flow (signup/login/refresh/oauth/face-scan) changes behavior.
+
+**Docs (approved):**
+- `docs/auth-firebase-otp-design.md` (atlas)
+- `docs/auth-firebase-otp-spec.md` (quill — 8 design open-questions resolved inline, see §"Resolved decisions")
+
+**Disk state (forge complete, 2026-05-24):**
+- NEW package: `internal/email/{email.go,email_test.go}` — `Emailer` iface, `StubEmailer` (logs code), `SMTPEmailer` (10s ctx timeout via goroutine+select), `New()` stub-by-default when host empty.
+- NEW file: `internal/auth/firebase.go` (+ `firebase_test.go`) — `FirebaseVerifier` iface, `FirebaseAuthVerifier` (real, `firebase.google.com/go/v4/auth.Client.VerifyIDToken`), `StubFirebaseVerifier` (dev JSON `{"uid","phone_number"}`, gated on `APP_ENV=="development"` mirroring `facescan.go:StubVerifier`).
+- NEW file: `internal/auth/email_otp.go` (+ `email_otp_test.go`) — `generateOTPCode` (crypto/rand), `Service.RequestEmailOTP`, `Service.VerifyEmailOTP` (uses `crypto/subtle.ConstantTimeCompare` over `sha256Hash`), `Service.PhoneFirebaseLogin` (find-or-create phone-keyed user; phone-only users get `Email=nil`).
+- NEW file: `internal/auth/handler_otp_test.go`.
+- EDITED `internal/auth/dto.go`: `User.Email string` → **`*string`** (the load-bearing ripple). Added `Phone *string`, `PhoneVerified bool`, `PhoneVerifiedAt *time.Time`. Added `EmailOTP` model + `TableName()`. Added 3 request DTOs.
+- EDITED `internal/auth/repository.go`: added `FindUserByPhone`, `MarkEmailVerified`, `SetPhoneVerified`, `CreateEmailOTP`, `FindActiveEmailOTP`, `IncrementEmailOTPAttempts`, `ConsumeEmailOTP`, `ConsumeAllUserEmailOTPs` (interface + PGRepository impl + compile-time assert at L42).
+- EDITED `internal/auth/service.go`: `NewService` signature now `(repo, jwt, cfg, faceVerif, email.Emailer, FirebaseVerifier)` — 6 params (was 4). Email-pointer cascade in signup/oauth user literals + `ToResponse` safe-deref.
+- EDITED `internal/auth/handler.go`: 3 new public routes (`/auth/email/otp/request`, `/auth/email/otp/verify`, `/auth/phone/firebase`) on the `authPublic` group; `requestEmailOTP` always returns 200 `{}` (anti-enumeration).
+- EDITED `internal/config/config.go`: added `SMTP{Host,Port,User,Pass,From}`, `OTP{Length,TTL,MaxAttempts}`, `Firebase{CredentialsPath}` blocks. `OTP_TTL` parse error fatal at startup. Firebase path falls back to `FCM_CREDENTIALS_PATH`.
+- EDITED `.env.example`: 9 new keys (SMTP_*, OTP_*, FIREBASE_CREDENTIALS_PATH).
+- EDITED `cmd/api/main.go`: `email.New` + `auth.NewFirebaseVerifier` constructed near `push.New`; passed into `auth.NewService`.
+- EDITED `go.mod`/`go.sum`: `firebase.google.com/go/v4` flipped from `// indirect` → direct (the auth subpackage is now imported); `github.com/stretchr/testify` flipped from transitive → direct.
+- NEW migration pair: `migrations/000012_add_phone_and_email_otp.{up,down}.sql`. Up: `email` nullable + partial unique index, phone cols + partial unique index, `email_otps` table + indexes. Down is lossy (see risk #2 above).
+
+**Admin package intentionally NOT touched** — GORM scans SQL NULL→Go `""` without error, so admin listings show phone-only users with empty email. Acceptable for v1 (admin UI internal).
+
+**Resolved design decisions (do not reopen):** no per-user OTP cooldown (rely on `AuthRateLimit`); plain `VerifyIDToken` (no revocation check); no account linking; no OTP cleanup job (re-request consumes prior codes); stub gated on `APP_ENV=development`; 10s SMTP timeout.
+
+## Architecture notes carried forward from auth-OTP
+- Phone-only users store SQL NULL email (empty string would defeat the partial unique index because `'' IS NOT NULL` is true) — hence `User.Email *string`.
+- Cross-domain pattern: `admin` package's `Email string` reads NULL→`""` safely via GORM scan; do NOT change admin to `*string` without a separate decision.
+- Both new constructors (`email.New`, `auth.NewFirebaseVerifier`) stub-by-default when their credential env is empty — same pattern as `push.New`.
 
 Protocol reminder: no manual `/compact` hold at phase boundaries (autoCompact on); after each agent task update this doc (Rule 1); condense completed phase to one-liner before next (Rule 2).
 

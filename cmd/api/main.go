@@ -36,6 +36,7 @@ import (
 	"github.com/pairly/fit-backend/internal/admin"
 	"github.com/pairly/fit-backend/internal/auth"
 	"github.com/pairly/fit-backend/internal/booking"
+	"github.com/pairly/fit-backend/internal/email"
 	"github.com/pairly/fit-backend/internal/chat"
 	"github.com/pairly/fit-backend/internal/coach"
 	"github.com/pairly/fit-backend/internal/config"
@@ -93,6 +94,18 @@ func main() {
 		os.Exit(1)
 	}
 
+	emailer, err := email.New(cfg.SMTP.Host, cfg.SMTP.Port, cfg.SMTP.User, cfg.SMTP.Pass, cfg.SMTP.From)
+	if err != nil {
+		slogger.Error("init email", "error", err)
+		os.Exit(1)
+	}
+
+	fbVerif, err := auth.NewFirebaseVerifier(cfg.Firebase.CredentialsPath)
+	if err != nil {
+		slogger.Error("init firebase verifier", "error", err)
+		os.Exit(1)
+	}
+
 	supabaseClient := supabase.New(cfg.Supabase.URL, cfg.Supabase.ServiceRoleKey)
 
 	jwt := auth.NewJWTService(cfg)
@@ -129,7 +142,7 @@ func main() {
 	matchSvc := match.NewService(matchRepo)
 	coachSvc := coach.NewService(coachRepo, coachUsers, slogger)
 	moderationSvc := moderation.NewService(moderationRepo)
-	authSvc := auth.NewService(authRepo, jwt, cfg, faceVerif)
+	authSvc := auth.NewService(authRepo, jwt, cfg, faceVerif, emailer, fbVerif)
 	userSvc := user.NewService(userRepo, blob, cfg)
 	eventSvc := event.NewService(eventRepo, cfg.QR.HMACSecret)
 	qrSvc := qr.NewService(qrRepo, cfg.QR.HMACSecret)

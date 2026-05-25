@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/pairly/fit-backend/internal/config"
 	"github.com/pairly/fit-backend/internal/domain"
+	"github.com/pairly/fit-backend/internal/email"
 	"github.com/pairly/fit-backend/internal/platform/httpx"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -26,15 +27,26 @@ type Service struct {
 	jwt       *JWTService
 	cfg       *config.Config
 	faceVerif Verifier
+	emailer   email.Emailer
+	fbVerif   FirebaseVerifier
 }
 
 // NewService creates a new auth Service.
-func NewService(repo AuthRepository, jwt *JWTService, cfg *config.Config, faceVerif Verifier) *Service {
+func NewService(
+	repo AuthRepository,
+	jwt *JWTService,
+	cfg *config.Config,
+	faceVerif Verifier,
+	emailer email.Emailer,
+	fbVerif FirebaseVerifier,
+) *Service {
 	return &Service{
 		repo:      repo,
 		jwt:       jwt,
 		cfg:       cfg,
 		faceVerif: faceVerif,
+		emailer:   emailer,
+		fbVerif:   fbVerif,
 	}
 }
 
@@ -45,9 +57,10 @@ func (s *Service) SignUp(ctx context.Context, req SignUpRequest) (*AuthResponse,
 		return nil, fmt.Errorf("hashing password: %w", err)
 	}
 
+	emailVal := req.Email
 	user := &User{
 		ID:             uuid.New(),
-		Email:          req.Email,
+		Email:          &emailVal,
 		PasswordHash:   stringPtr(string(hashed)),
 		Role:           string(domain.RoleUser),
 		VerifiedGender: string(domain.GenderUnverified),
@@ -187,9 +200,10 @@ func (s *Service) OAuthLogin(ctx context.Context, provider string, req OAuthRequ
 	user, err := s.repo.FindUserByOAuth(ctx, provider, claims.Subject)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
+			oauthEmail := claims.Email
 			user = &User{
 				ID:             uuid.New(),
-				Email:          claims.Email,
+				Email:          &oauthEmail,
 				OAuthProvider:  &provider,
 				OAuthSubject:   &claims.Subject,
 				Role:           string(domain.RoleUser),

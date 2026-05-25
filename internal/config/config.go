@@ -57,6 +57,21 @@ type Config struct {
 		Provider   string
 		HMACSecret string
 	}
+	SMTP struct {
+		Host string
+		Port string
+		User string
+		Pass string
+		From string
+	}
+	OTP struct {
+		Length      int
+		TTL         time.Duration
+		MaxAttempts int
+	}
+	Firebase struct {
+		CredentialsPath string
+	}
 	AutoApproveUpgrades  bool
 	FreeSwipesPerDay     int
 	FreeSuperlikesPerDay int
@@ -119,6 +134,23 @@ func Load() (*Config, error) {
 	cfg.S3.Endpoint = getEnv("S3_ENDPOINT", "")
 
 	cfg.FCM.CredentialsPath = getEnv("FCM_CREDENTIALS_PATH", "")
+
+	cfg.SMTP.Host = getEnv("SMTP_HOST", "")
+	cfg.SMTP.Port = getEnv("SMTP_PORT", "587")
+	cfg.SMTP.User = getEnv("SMTP_USER", "")
+	cfg.SMTP.Pass = getEnv("SMTP_PASS", "")
+	cfg.SMTP.From = getEnv("SMTP_FROM", "no-reply@pairly.fit")
+
+	cfg.OTP.Length = getIntEnv("OTP_LENGTH", 6)
+	otpTTL, err := time.ParseDuration(getEnv("OTP_TTL", "10m"))
+	if err != nil {
+		return nil, fmt.Errorf("invalid OTP_TTL: %w", err)
+	}
+	cfg.OTP.TTL = otpTTL
+	cfg.OTP.MaxAttempts = getIntEnv("OTP_MAX_ATTEMPTS", 5)
+
+	// FCM block is loaded above; FIREBASE_CREDENTIALS_PATH falls back to FCM path.
+	cfg.Firebase.CredentialsPath = getEnv("FIREBASE_CREDENTIALS_PATH", cfg.FCM.CredentialsPath)
 
 	cfg.QR.HMACSecret = getEnv("QR_HMAC_SECRET", "")
 	if cfg.QR.HMACSecret == "" {

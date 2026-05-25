@@ -291,6 +291,93 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/v1/auth/email/otp/request": {
+            "post": {
+                "description": "Sends a verification code to the user's email. Always returns 200 to prevent email enumeration.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "auth"
+                ],
+                "summary": "Request email OTP",
+                "parameters": [
+                    {
+                        "description": "Email address",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_auth.RequestEmailOTPRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/auth/email/otp/verify": {
+            "post": {
+                "description": "Verifies the one-time passcode sent to the user's email and returns auth tokens",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "auth"
+                ],
+                "summary": "Verify email OTP",
+                "parameters": [
+                    {
+                        "description": "Email + OTP code",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_auth.VerifyEmailOTPRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_auth.AuthResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/auth/face-scan/verify": {
             "post": {
                 "security": [
@@ -541,6 +628,58 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/internal_auth.AuthResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/auth/phone/firebase": {
+            "post": {
+                "description": "Verifies a Firebase phone ID token and returns auth tokens, creating an account if needed",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "auth"
+                ],
+                "summary": "Login with Firebase phone",
+                "parameters": [
+                    {
+                        "description": "Firebase ID token",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_auth.PhoneFirebaseRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_auth.AuthResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
                         }
                     },
                     "401": {
@@ -3147,6 +3286,17 @@ const docTemplate = `{
                 }
             }
         },
+        "internal_auth.PhoneFirebaseRequest": {
+            "type": "object",
+            "required": [
+                "id_token"
+            ],
+            "properties": {
+                "id_token": {
+                    "type": "string"
+                }
+            }
+        },
         "internal_auth.RefreshRequest": {
             "type": "object",
             "required": [
@@ -3154,6 +3304,17 @@ const docTemplate = `{
             ],
             "properties": {
                 "refresh_token": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_auth.RequestEmailOTPRequest": {
+            "type": "object",
+            "required": [
+                "email"
+            ],
+            "properties": {
+                "email": {
                     "type": "string"
                 }
             }
@@ -3193,6 +3354,21 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "verified_gender": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_auth.VerifyEmailOTPRequest": {
+            "type": "object",
+            "required": [
+                "code",
+                "email"
+            ],
+            "properties": {
+                "code": {
+                    "type": "string"
+                },
+                "email": {
                     "type": "string"
                 }
             }

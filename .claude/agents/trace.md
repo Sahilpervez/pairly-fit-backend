@@ -2,7 +2,7 @@
 name: trace
 description: Debugging specialist for failing tests, runtime errors, flaky UI flows, and regressions. Use proactively when anything breaks or behaves unexpectedly.
 tools: Read, Write, Edit, Grep, Glob, Bash
-model: inherit
+model: sonnet
 permissionMode: bypassPermissions
 maxTurns: 80
 memory: project

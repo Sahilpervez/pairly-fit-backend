@@ -45,6 +45,9 @@ func (h *Handler) RegisterPublic(rg *gin.RouterGroup) {
 		auth.POST("/refresh", h.refresh)
 		auth.POST("/oauth/google", h.oauthGoogle)
 		auth.POST("/oauth/apple", h.oauthApple)
+		auth.POST("/email/otp/request", h.requestEmailOTP)
+		auth.POST("/email/otp/verify", h.verifyEmailOTP)
+		auth.POST("/phone/firebase", h.phoneFirebase)
 	}
 }
 
@@ -297,4 +300,93 @@ func (h *Handler) me(c *gin.Context) {
 		return
 	}
 	httpx.OK(c, user.ToResponse())
+}
+
+// requestEmailOTP sends a one-time passcode to the provided email address.
+//
+// @Summary Request email OTP
+// @Description Sends a verification code to the user's email. Always returns 200 to prevent email enumeration.
+// @Tags auth
+// @Accept json
+// @Produce json
+// @Param request body RequestEmailOTPRequest true "Email address"
+// @Success 200 {object} map[string]any
+// @Failure 422 {object} httpx.AppError
+// @Router /api/v1/auth/email/otp/request [post]
+func (h *Handler) requestEmailOTP(c *gin.Context) {
+	var req RequestEmailOTPRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.BadRequest(c, "invalid request body", nil)
+		return
+	}
+	if err := validator.Validate(req); err != nil {
+		httpx.ValidationError(c, err.Error())
+		return
+	}
+	if err := h.svc.RequestEmailOTP(c.Request.Context(), req.Email); err != nil {
+		writeAuthError(c, err)
+		return
+	}
+	httpx.OK(c, gin.H{}) // always 200 {} — anti-enumeration
+}
+
+// verifyEmailOTP verifies the submitted OTP and issues auth tokens on success.
+//
+// @Summary Verify email OTP
+// @Description Verifies the one-time passcode sent to the user's email and returns auth tokens
+// @Tags auth
+// @Accept json
+// @Produce json
+// @Param request body VerifyEmailOTPRequest true "Email + OTP code"
+// @Success 200 {object} AuthResponse
+// @Failure 400 {object} httpx.AppError
+// @Failure 422 {object} httpx.AppError
+// @Router /api/v1/auth/email/otp/verify [post]
+func (h *Handler) verifyEmailOTP(c *gin.Context) {
+	var req VerifyEmailOTPRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.BadRequest(c, "invalid request body", nil)
+		return
+	}
+	if err := validator.Validate(req); err != nil {
+		httpx.ValidationError(c, err.Error())
+		return
+	}
+	resp, err := h.svc.VerifyEmailOTP(c.Request.Context(), req.Email, req.Code)
+	if err != nil {
+		writeAuthError(c, err)
+		return
+	}
+	httpx.OK(c, resp)
+}
+
+// phoneFirebase authenticates a user via a Firebase phone ID token.
+//
+// @Summary Login with Firebase phone
+// @Description Verifies a Firebase phone ID token and returns auth tokens, creating an account if needed
+// @Tags auth
+// @Accept json
+// @Produce json
+// @Param request body PhoneFirebaseRequest true "Firebase ID token"
+// @Success 200 {object} AuthResponse
+// @Failure 400 {object} httpx.AppError
+// @Failure 401 {object} httpx.AppError
+// @Failure 422 {object} httpx.AppError
+// @Router /api/v1/auth/phone/firebase [post]
+func (h *Handler) phoneFirebase(c *gin.Context) {
+	var req PhoneFirebaseRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.BadRequest(c, "invalid request body", nil)
+		return
+	}
+	if err := validator.Validate(req); err != nil {
+		httpx.ValidationError(c, err.Error())
+		return
+	}
+	resp, err := h.svc.PhoneFirebaseLogin(c.Request.Context(), req.IDToken)
+	if err != nil {
+		writeAuthError(c, err)
+		return
+	}
+	httpx.OK(c, resp)
 }

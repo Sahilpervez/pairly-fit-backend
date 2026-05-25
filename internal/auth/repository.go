@@ -26,6 +26,16 @@ type AuthRepository interface {
 	RevokeAllUserTokens(ctx context.Context, userID uuid.UUID) error
 
 	SetVerifiedGender(ctx context.Context, userID uuid.UUID, gender string) error
+
+	FindUserByPhone(ctx context.Context, phone string) (*User, error)
+	MarkEmailVerified(ctx context.Context, userID uuid.UUID) error
+	SetPhoneVerified(ctx context.Context, userID uuid.UUID, phone string) error
+
+	CreateEmailOTP(ctx context.Context, otp *EmailOTP) error
+	FindActiveEmailOTP(ctx context.Context, userID uuid.UUID) (*EmailOTP, error)
+	IncrementEmailOTPAttempts(ctx context.Context, id uuid.UUID) error
+	ConsumeEmailOTP(ctx context.Context, id uuid.UUID) error
+	ConsumeAllUserEmailOTPs(ctx context.Context, userID uuid.UUID) error
 }
 
 // PGRepository is the PostgreSQL implementation of AuthRepository using GORM.
@@ -160,6 +170,103 @@ func (r *PGRepository) SetVerifiedGender(ctx context.Context, userID uuid.UUID, 
 			"gender_verified_at": now,
 		}).Error; err != nil {
 		return fmt.Errorf("setting verified gender: %w", err)
+	}
+	return nil
+}
+
+// FindUserByPhone looks up an active user by phone number.
+func (r *PGRepository) FindUserByPhone(ctx context.Context, phone string) (*User, error) {
+	var user User
+	if err := r.db.WithContext(ctx).
+		Where("phone = ? AND deleted_at IS NULL", phone).
+		First(&user).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("finding user by phone: %w", err)
+	}
+	return &user, nil
+}
+
+// MarkEmailVerified sets is_email_verified = true for the given user.
+func (r *PGRepository) MarkEmailVerified(ctx context.Context, userID uuid.UUID) error {
+	if err := r.db.WithContext(ctx).
+		Model(&User{}).
+		Where("id = ?", userID).
+		Updates(map[string]any{"is_email_verified": true}).Error; err != nil {
+		return fmt.Errorf("marking email verified: %w", err)
+	}
+	return nil
+}
+
+// SetPhoneVerified stores the phone number and marks it verified.
+func (r *PGRepository) SetPhoneVerified(ctx context.Context, userID uuid.UUID, phone string) error {
+	if err := r.db.WithContext(ctx).
+		Model(&User{}).
+		Where("id = ?", userID).
+		Updates(map[string]any{
+			"phone":             phone,
+			"phone_verified":    true,
+			"phone_verified_at": gorm.Expr("NOW()"),
+		}).Error; err != nil {
+		return fmt.Errorf("setting phone verified: %w", err)
+	}
+	return nil
+}
+
+// CreateEmailOTP inserts a new email OTP record.
+func (r *PGRepository) CreateEmailOTP(ctx context.Context, otp *EmailOTP) error {
+	if err := r.db.WithContext(ctx).Create(otp).Error; err != nil {
+		return fmt.Errorf("creating email otp: %w", err)
+	}
+	return nil
+}
+
+// FindActiveEmailOTP returns the latest unconsumed OTP for the given user.
+// Expiry and attempt-limit checks are the service's responsibility.
+func (r *PGRepository) FindActiveEmailOTP(ctx context.Context, userID uuid.UUID) (*EmailOTP, error) {
+	var otp EmailOTP
+	if err := r.db.WithContext(ctx).
+		Where("user_id = ? AND consumed_at IS NULL", userID).
+		Order("created_at DESC").
+		First(&otp).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("finding active email otp: %w", err)
+	}
+	return &otp, nil
+}
+
+// IncrementEmailOTPAttempts increments the attempts counter atomically.
+func (r *PGRepository) IncrementEmailOTPAttempts(ctx context.Context, id uuid.UUID) error {
+	if err := r.db.WithContext(ctx).
+		Model(&EmailOTP{}).
+		Where("id = ?", id).
+		UpdateColumn("attempts", gorm.Expr("attempts + 1")).Error; err != nil {
+		return fmt.Errorf("incrementing email otp attempts: %w", err)
+	}
+	return nil
+}
+
+// ConsumeEmailOTP marks a single OTP as consumed.
+func (r *PGRepository) ConsumeEmailOTP(ctx context.Context, id uuid.UUID) error {
+	if err := r.db.WithContext(ctx).
+		Model(&EmailOTP{}).
+		Where("id = ?", id).
+		Updates(map[string]any{"consumed_at": gorm.Expr("NOW()")}).Error; err != nil {
+		return fmt.Errorf("consuming email otp: %w", err)
+	}
+	return nil
+}
+
+// ConsumeAllUserEmailOTPs marks all unconsumed OTPs for a user as consumed.
+func (r *PGRepository) ConsumeAllUserEmailOTPs(ctx context.Context, userID uuid.UUID) error {
+	if err := r.db.WithContext(ctx).
+		Model(&EmailOTP{}).
+		Where("user_id = ? AND consumed_at IS NULL", userID).
+		Updates(map[string]any{"consumed_at": gorm.Expr("NOW()")}).Error; err != nil {
+		return fmt.Errorf("consuming all user email otps: %w", err)
 	}
 	return nil
 }
