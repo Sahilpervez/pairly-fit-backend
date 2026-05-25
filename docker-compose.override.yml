@@ -5,3 +5,9 @@
 # services:
 #   postgres:
 #     ports: !reset []
+services:
+    api:
+      volumes:
+        - ./secrets/firebase-admin.json:/run/secrets/firebase-admin.json:ro
+      environment:
+        FIREBASE_CREDENTIALS_PATH: /run/secrets/firebase-admin.json
