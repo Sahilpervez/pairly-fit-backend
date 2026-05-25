@@ -22,6 +22,12 @@ func NewHandler(svc *Service) *Handler {
 
 // Register registers the user routes under the given v1 group.
 func (h *Handler) Register(rg *gin.RouterGroup) {
+	// Self-deletion — top-level /users/me
+	users := rg.Group("/users")
+	{
+		users.DELETE("/me", h.deleteMe)
+	}
+
 	// Onboarding
 	onboarding := rg.Group("/onboarding")
 	{
@@ -48,6 +54,30 @@ func (h *Handler) Register(rg *gin.RouterGroup) {
 
 	// Interests (public)
 	rg.GET("/interests", h.getInterests)
+}
+
+// deleteMe handles DELETE /api/v1/users/me.
+//
+// @Summary      Delete own account
+// @Description  Soft-deletes the authenticated user's account (App Store / Play Store compliance). Sets deleted_at, nulls email and phone, revokes all refresh tokens. Idempotent: re-calling on an already-deleted account returns 204. Hard-delete cascade across Supabase is deferred — see deferred features doc.
+// @Tags         users
+// @Security     BearerAuth
+// @Success      204
+// @Failure      401  {object}  httpx.AppError
+// @Router       /api/v1/users/me [delete]
+func (h *Handler) deleteMe(c *gin.Context) {
+	userIDStr, _ := c.Get("userID")
+	userID, err := uuid.Parse(userIDStr.(string))
+	if err != nil {
+		httpx.Unauthorized(c, "invalid user id in token")
+		return
+	}
+
+	if err := h.svc.DeleteAccount(c.Request.Context(), userID); err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	httpx.NoContent(c)
 }
 
 func (h *Handler) getUserID(c *gin.Context) (uuid.UUID, string, error) {

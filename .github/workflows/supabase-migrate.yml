@@ -1,0 +1,67 @@
+# Supabase migration CI
+# PR: runs `supabase db diff --linked` and fails if unexpected changes are detected.
+# Merge to main: runs `supabase db push --linked` to apply migrations.
+#
+# Required GitHub secrets:
+#   SUPABASE_ACCESS_TOKEN  — personal access token for a service-owner account
+#   SUPABASE_PROJECT_REF   — zhuqlquisogwhnlpnrwx
+#
+# Pinned Supabase CLI version: update when a new release is needed.
+# Current pin: latest (replace with semver e.g. 2.x once a stable version is confirmed).
+
+name: supabase-migrate
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'supabase/migrations/**'
+  pull_request:
+    paths:
+      - 'supabase/migrations/**'
+
+jobs:
+  migrate:
+    name: Supabase migrations
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest   # pin to a specific semver (e.g. 2.x) once a stable version is confirmed
+
+      - name: Link to hosted project
+        run: supabase link --project-ref ${{ secrets.SUPABASE_PROJECT_REF }}
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+
+      # Safety gate: fail if any migration SQL contains DROP TABLE without
+      # an explicit approval comment in the file. This prevents accidental
+      # destructive migrations from merging silently. (B8 will contain DROP TABLE
+      # and must include the comment.)
+      - name: Check for unsafe DROP TABLE
+        run: |
+          UNSAFE=$(grep -rn 'DROP TABLE' supabase/migrations/ | grep -v 'approved-destructive' || true)
+          if [ -n "$UNSAFE" ]; then
+            echo "ERROR: Found DROP TABLE statement(s) without 'approved-destructive' comment:"
+            echo "$UNSAFE"
+            echo "Add '-- approved-destructive' on the same line to approve."
+            exit 1
+          fi
+
+      - name: Dry-run diff (PRs only)
+        if: github.event_name == 'pull_request'
+        run: supabase db diff --linked
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+
+      - name: Apply migrations (merge to main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: supabase db push --linked
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}

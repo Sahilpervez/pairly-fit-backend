@@ -38,6 +38,7 @@ import (
 	"github.com/pairly/fit-backend/internal/booking"
 	"github.com/pairly/fit-backend/internal/email"
 	"github.com/pairly/fit-backend/internal/chat"
+	"github.com/pairly/fit-backend/internal/outbox"
 	"github.com/pairly/fit-backend/internal/coach"
 	"github.com/pairly/fit-backend/internal/config"
 	"github.com/pairly/fit-backend/internal/discovery"
@@ -109,6 +110,19 @@ func main() {
 	supabaseClient := supabase.New(cfg.Supabase.URL, cfg.Supabase.ServiceRoleKey)
 
 	jwt := auth.NewJWTService(cfg)
+
+	// Supabase JWT minting: soft-fail per design §J.2 #4 — if SUPABASE_JWT_SECRET
+	// is unset, log a warning and pass nil so login still succeeds with empty
+	// supabase_token fields. Chat-side recovery is via /auth/supabase-token.
+	supabaseJWT, err := auth.NewSupabaseJWTService(cfg)
+	if err != nil {
+		slogger.Warn("supabase jwt minting disabled (soft-fail)", "error", err)
+		supabaseJWT = nil
+	}
+
+	// B1 outbox stub: real dispatcher lands in B2.
+	outboxStub := outbox.NewStubEnqueuer()
+
 	var faceVerif auth.Verifier = &auth.StubVerifier{}
 
 	// Repositories
@@ -142,8 +156,8 @@ func main() {
 	matchSvc := match.NewService(matchRepo)
 	coachSvc := coach.NewService(coachRepo, coachUsers, slogger)
 	moderationSvc := moderation.NewService(moderationRepo)
-	authSvc := auth.NewService(authRepo, jwt, cfg, faceVerif, emailer, fbVerif)
-	userSvc := user.NewService(userRepo, blob, cfg)
+	authSvc := auth.NewService(authRepo, jwt, supabaseJWT, cfg, faceVerif, emailer, fbVerif)
+	userSvc := user.NewService(userRepo, blob, cfg, outboxStub)
 	eventSvc := event.NewService(eventRepo, cfg.QR.HMACSecret)
 	qrSvc := qr.NewService(qrRepo, cfg.QR.HMACSecret)
 	subscriptionSvc := subscription.NewService(subscriptionRepo, cfg, slogger)
@@ -157,7 +171,7 @@ func main() {
 	bookingSvc := booking.NewService(bookingRepo, notifSvc, slogger)
 	nutritionistSvc := nutritionist.NewService(nutritionistRepo, nutritionistUsers, bookingRepo, slogger)
 	upgradeSvc := upgrade.NewService(upgradeRepo, upgradeUsers, upgradeCoach, upgradeNut, cfg, notifSvc, slogger)
-	adminSvc := admin.NewService(adminRepo)
+	adminSvc := admin.NewService(adminRepo, outboxStub)
 
 	// Handlers
 	authH := auth.NewHandler(authSvc)

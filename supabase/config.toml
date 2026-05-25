@@ -1,0 +1,35 @@
+# supabase/config.toml
+# Generated for hosted project zhuqlquisogwhnlpnrwx.
+# Do NOT run `supabase start` — we use hosted Supabase only (see docs/phase5-supabase-chat-brief.md §"Hard constraints" #2).
+
+project_id = "zhuqlquisogwhnlpnrwx"
+
+[api]
+enabled = true
+port = 54321                # irrelevant for hosted-only, required by CLI schema
+
+[db]
+port = 54322                # irrelevant for hosted-only, required by CLI schema
+shadow_port = 54320
+major_version = 17
+
+[db.migrations]
+schema_paths = ["./migrations"]
+
+[studio]
+enabled = false
+
+[inbucket]
+enabled = false
+
+[storage]
+enabled = true
+
+[auth]
+enabled = false             # we do not use Supabase Auth; we mint JWTs ourselves
+
+[edge_runtime]
+enabled = false             # Edge Functions deferred (see docs/supabase-chat-deferred-features.md)
+
+[realtime]
+enabled = true

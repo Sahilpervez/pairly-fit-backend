@@ -58,6 +58,7 @@ func (h *Handler) RegisterAuthed(rg *gin.RouterGroup) {
 		auth.POST("/logout", h.logout)
 		auth.POST("/face-scan/verify", h.verifyFaceScan)
 		auth.GET("/me", h.me)
+		auth.POST("/supabase-token", h.supabaseToken)
 	}
 }
 
@@ -389,4 +390,37 @@ func (h *Handler) phoneFirebase(c *gin.Context) {
 		return
 	}
 	httpx.OK(c, resp)
+}
+
+// supabaseToken mints a fresh Supabase JWT for the authenticated user.
+//
+// @Summary      Mint Supabase JWT
+// @Description  Returns a fresh Supabase HS256 JWT for direct Supabase PostgREST / Realtime / Storage access.
+//               Soft-fail: if SUPABASE_JWT_SECRET is not configured, returns 200 with empty token fields.
+//               Call this when the mobile client's supabase_token has expired or was not received on login.
+// @Tags         auth
+// @Produce      json
+// @Security     BearerAuth
+// @Success      200  {object}  SupabaseTokenResponse
+// @Failure      401  {object}  httpx.AppError
+// @Failure      500  {object}  httpx.AppError
+// @Router       /api/v1/auth/supabase-token [post]
+func (h *Handler) supabaseToken(c *gin.Context) {
+	userIDStr, _ := c.Get("userID")
+	userID, err := uuid.Parse(userIDStr.(string))
+	if err != nil {
+		httpx.Unauthorized(c, "invalid user id in token")
+		return
+	}
+
+	token, expiresIn, err := h.svc.MintSupabaseToken(c.Request.Context(), userID)
+	if err != nil {
+		httpx.WriteError(c, err) // 500 — only fires when supabaseJWT IS configured but signing fails
+		return
+	}
+
+	httpx.OK(c, SupabaseTokenResponse{
+		SupabaseToken:          token,
+		SupabaseTokenExpiresIn: expiresIn,
+	})
 }

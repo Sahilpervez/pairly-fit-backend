@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,30 +24,33 @@ var (
 
 // Service handles authentication business logic.
 type Service struct {
-	repo      AuthRepository
-	jwt       *JWTService
-	cfg       *config.Config
-	faceVerif Verifier
-	emailer   email.Emailer
-	fbVerif   FirebaseVerifier
+	repo        AuthRepository
+	jwt         *JWTService
+	supabaseJWT *SupabaseJWTService // nil-safe; see soft-fail rule below
+	cfg         *config.Config
+	faceVerif   Verifier
+	emailer     email.Emailer
+	fbVerif     FirebaseVerifier
 }
 
 // NewService creates a new auth Service.
 func NewService(
 	repo AuthRepository,
 	jwt *JWTService,
+	supabase *SupabaseJWTService, // pass nil if SUPABASE_JWT_SECRET not configured
 	cfg *config.Config,
 	faceVerif Verifier,
 	emailer email.Emailer,
 	fbVerif FirebaseVerifier,
 ) *Service {
 	return &Service{
-		repo:      repo,
-		jwt:       jwt,
-		cfg:       cfg,
-		faceVerif: faceVerif,
-		emailer:   emailer,
-		fbVerif:   fbVerif,
+		repo:        repo,
+		jwt:         jwt,
+		supabaseJWT: supabase,
+		cfg:         cfg,
+		faceVerif:   faceVerif,
+		emailer:     emailer,
+		fbVerif:     fbVerif,
 	}
 }
 
@@ -246,12 +250,25 @@ func (s *Service) VerifyFaceScan(ctx context.Context, userID uuid.UUID, req Face
 		return nil, fmt.Errorf("signing access token: %w", err)
 	}
 
-	return &AuthResponse{
+	resp := &AuthResponse{
 		AccessToken:  accessToken,
 		RefreshToken: "",
 		ExpiresIn:    int64(s.cfg.JWT.AccessTTL.Seconds()),
 		User:         user.ToResponse(),
-	}, nil
+	}
+
+	if s.supabaseJWT != nil {
+		sbToken, sbExp, mintErr := s.supabaseJWT.MintToken(user.ID)
+		if mintErr != nil {
+			slog.WarnContext(ctx, "supabase jwt mint failed in face-scan (soft-fail)",
+				"user_id", user.ID, "error", mintErr)
+		} else {
+			resp.SupabaseToken = sbToken
+			resp.SupabaseTokenExpiresIn = sbExp
+		}
+	}
+
+	return resp, nil
 }
 
 // Me returns the user for the given ID.
@@ -289,12 +306,43 @@ func (s *Service) issueTokens(ctx context.Context, user *User) (*AuthResponse, e
 		return nil, fmt.Errorf("signing access token: %w", err)
 	}
 
-	return &AuthResponse{
+	resp := &AuthResponse{
 		AccessToken:  accessToken,
 		RefreshToken: raw,
 		ExpiresIn:    int64(s.cfg.JWT.AccessTTL.Seconds()),
 		User:         user.ToResponse(),
-	}, nil
+	}
+
+	// Mint Supabase JWT — soft-fail per §J.2 #4.
+	// A failure (e.g. SUPABASE_JWT_SECRET not set in CI) must not break login.
+	// Mobile recovers by calling POST /auth/supabase-token on next chat open.
+	if s.supabaseJWT != nil {
+		sbToken, sbExp, mintErr := s.supabaseJWT.MintToken(user.ID)
+		if mintErr != nil {
+			slog.WarnContext(ctx, "supabase jwt mint failed (soft-fail)",
+				"user_id", user.ID, "error", mintErr)
+		} else {
+			resp.SupabaseToken = sbToken
+			resp.SupabaseTokenExpiresIn = sbExp
+		}
+	}
+
+	return resp, nil
+}
+
+// MintSupabaseToken mints a fresh Supabase JWT for the given user.
+// Soft-fail: returns empty string + 0 + nil if supabaseJWT is not configured.
+// Hard error only on internal signing failures when supabaseJWT IS configured.
+func (s *Service) MintSupabaseToken(ctx context.Context, userID uuid.UUID) (token string, expiresIn int64, err error) {
+	if s.supabaseJWT == nil {
+		slog.WarnContext(ctx, "supabase jwt not configured; returning empty token", "user_id", userID)
+		return "", 0, nil
+	}
+	t, exp, mintErr := s.supabaseJWT.MintToken(userID)
+	if mintErr != nil {
+		return "", 0, fmt.Errorf("minting supabase token: %w", mintErr)
+	}
+	return t, exp, nil
 }
 
 func sha256Hash(s string) string {

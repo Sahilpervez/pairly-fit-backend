@@ -102,6 +102,58 @@ func (r *PGRepository) UnbanUser(ctx context.Context, userID uuid.UUID) error {
 	return nil
 }
 
+// DeleteUser soft-deletes the target user, writes an audit log, and enqueues
+// the outbox event — all in one transaction. Idempotent: re-deleting an
+// already-deleted user is a no-op that still produces an audit entry.
+func (r *PGRepository) DeleteUser(
+	ctx context.Context,
+	adminID, targetID uuid.UUID,
+	reason string,
+	enqueuer OutboxEnqueuer,
+) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 1. Soft-delete + null unique-constrained columns so the email/phone
+		//    can be reclaimed by future signups. The migration 000012
+		//    partial unique indexes are scoped WHERE deleted_at IS NULL so
+		//    the null-out also frees the slot pre-emptively.
+		if err := tx.Exec(`
+            UPDATE users
+            SET deleted_at = NOW(),
+                email      = NULL,
+                phone      = NULL
+            WHERE id = ? AND deleted_at IS NULL
+        `, targetID).Error; err != nil {
+			return fmt.Errorf("soft-deleting user (admin): %w", err)
+		}
+
+		// 2. Revoke active refresh tokens.
+		if err := tx.Exec(`
+            UPDATE refresh_tokens
+            SET revoked_at = NOW()
+            WHERE user_id = ? AND revoked_at IS NULL
+        `, targetID).Error; err != nil {
+			return fmt.Errorf("revoking refresh tokens (admin delete): %w", err)
+		}
+
+		// 3. Audit log — uses the existing audit_logs table from migration 000011.
+		if err := tx.Exec(`
+            INSERT INTO audit_logs (actor_id, action, target_type, target_id, meta)
+            VALUES (?, 'admin.delete_user', 'user', ?, jsonb_build_object('reason', ?::text))
+        `, adminID, targetID, reason).Error; err != nil {
+			return fmt.Errorf("writing audit log: %w", err)
+		}
+
+		// 4. Outbox event (stub in B1; B2 wires the real dispatcher).
+		if err := enqueuer.Enqueue(ctx, "user.delete", targetID, map[string]any{
+			"user_id": targetID,
+		}); err != nil {
+			return fmt.Errorf("enqueueing user.delete (admin): %w", err)
+		}
+
+		return nil
+	})
+}
+
 func (r *PGRepository) ListReports(ctx context.Context, status string, limit, offset int) ([]ReportListItem, int64, error) {
 	var total int64
 	if err := r.db.WithContext(ctx).

@@ -24,6 +24,7 @@ func (h *Handler) Register(admin *gin.RouterGroup) {
 		users.GET("", h.listUsers)
 		users.POST("/:id/ban", h.banUser)
 		users.POST("/:id/unban", h.unbanUser)
+		users.DELETE("/:id", h.deleteUser)
 	}
 	reports := admin.Group("/reports")
 	{
@@ -137,6 +138,43 @@ func (h *Handler) unbanUser(c *gin.Context) {
 	}
 
 	if err := h.svc.UnbanUser(c.Request.Context(), id); err != nil {
+		writeAdminError(c, err)
+		return
+	}
+
+	httpx.NoContent(c)
+}
+
+// deleteUser handles DELETE /api/v1/admin/users/:id.
+//
+//	@Summary		Delete a user (admin)
+//	@Description	Soft-deletes a user account, revokes refresh tokens, writes an audit log entry, and enqueues a user.delete outbox event (no-op in B1; B2 wires the real dispatcher). Idempotent.
+//	@Tags			admin
+//	@Security		BearerAuth
+//	@Param			id		path	string	true	"Target user ID (UUID)"
+//	@Param			reason	query	string	false	"Deletion reason for audit log"
+//	@Success		204
+//	@Failure		400	{object}	httpx.AppError
+//	@Failure		401	{object}	httpx.AppError
+//	@Failure		403	{object}	httpx.AppError
+//	@Router			/admin/users/{id} [delete]
+func (h *Handler) deleteUser(c *gin.Context) {
+	targetID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		httpx.BadRequest(c, "invalid user id", nil)
+		return
+	}
+
+	adminIDStr, _ := c.Get("userID")
+	adminID, err := uuid.Parse(adminIDStr.(string))
+	if err != nil {
+		httpx.Unauthorized(c, "invalid admin id in token")
+		return
+	}
+
+	reason := c.Query("reason")
+
+	if err := h.svc.DeleteUser(c.Request.Context(), adminID, targetID, reason); err != nil {
 		writeAdminError(c, err)
 		return
 	}

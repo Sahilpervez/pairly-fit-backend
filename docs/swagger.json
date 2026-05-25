@@ -193,6 +193,58 @@
                 }
             }
         },
+        "/admin/users/{id}": {
+            "delete": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Soft-deletes a user account, revokes refresh tokens, writes an audit log entry, and enqueues a user.delete outbox event (no-op in B1; B2 wires the real dispatcher). Idempotent.",
+                "tags": [
+                    "admin"
+                ],
+                "summary": "Delete a user (admin)",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Target user ID (UUID)",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Deletion reason for audit log",
+                        "name": "reason",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    }
+                }
+            }
+        },
         "/admin/users/{id}/ban": {
             "post": {
                 "security": [
@@ -770,6 +822,43 @@
                     },
                     "422": {
                         "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/auth/supabase-token": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Returns a fresh Supabase HS256 JWT for direct Supabase PostgREST / Realtime / Storage access.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "auth"
+                ],
+                "summary": "Mint Supabase JWT",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_auth.SupabaseTokenResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
                         "schema": {
                             "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
                         }
@@ -1507,6 +1596,31 @@
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/users/me": {
+            "delete": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Soft-deletes the authenticated user's account (App Store / Play Store compliance). Sets deleted_at, nulls email and phone, revokes all refresh tokens. Idempotent: re-calling on an already-deleted account returns 204. Hard-delete cascade across Supabase is deferred — see deferred features doc.",
+                "tags": [
+                    "users"
+                ],
+                "summary": "Delete own account",
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "401": {
+                        "description": "Unauthorized",
                         "schema": {
                             "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
                         }
@@ -3231,6 +3345,14 @@
                 "refresh_token": {
                     "type": "string"
                 },
+                "supabase_token": {
+                    "description": "empty on soft-fail",
+                    "type": "string"
+                },
+                "supabase_token_expires_in": {
+                    "description": "0 on soft-fail",
+                    "type": "integer"
+                },
                 "user": {
                     "$ref": "#/definitions/internal_auth.UserResponse"
                 }
@@ -3326,6 +3448,17 @@
                 "password": {
                     "type": "string",
                     "minLength": 8
+                }
+            }
+        },
+        "internal_auth.SupabaseTokenResponse": {
+            "type": "object",
+            "properties": {
+                "supabase_token": {
+                    "type": "string"
+                },
+                "supabase_token_expires_in": {
+                    "type": "integer"
                 }
             }
         },

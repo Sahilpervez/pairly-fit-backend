@@ -1,0 +1,1 @@
+-- seed.sql: empty for v1. Seed data is not used in hosted-only workflow.

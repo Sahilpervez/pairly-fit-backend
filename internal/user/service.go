@@ -17,19 +17,27 @@ var (
 	ErrForbidden = errors.New("forbidden")
 )
 
+// OutboxEnqueuer is the consumer-local interface for user.Service.
+// Satisfied structurally by *outbox.StubEnqueuer (B1) and *outbox.Service (B2+).
+type OutboxEnqueuer interface {
+	Enqueue(ctx context.Context, eventType string, aggregateID uuid.UUID, payload any) error
+}
+
 // Service handles user profile business logic.
 type Service struct {
 	repo    UserRepository
 	storage storage.BlobStore
 	cfg     *config.Config
+	outbox  OutboxEnqueuer
 }
 
 // NewService creates a new user Service.
-func NewService(repo UserRepository, storage storage.BlobStore, cfg *config.Config) *Service {
+func NewService(repo UserRepository, storage storage.BlobStore, cfg *config.Config, outbox OutboxEnqueuer) *Service {
 	return &Service{
 		repo:    repo,
 		storage: storage,
 		cfg:     cfg,
+		outbox:  outbox,
 	}
 }
 
@@ -247,4 +255,20 @@ func (s *Service) CompleteOnboarding(ctx context.Context, userID uuid.UUID) erro
 // GetInterestsAll returns all seed interests.
 func (s *Service) GetInterestsAll(ctx context.Context) ([]Interest, error) {
 	return s.repo.GetInterestsAll(ctx)
+}
+
+// DeleteAccount soft-deletes the user account for App Store / Play Store compliance.
+// In a single GORM transaction:
+//  1. Sets users.deleted_at = NOW()
+//  2. Nulls email and phone (frees partial-unique indexes so the address can be re-used on re-signup)
+//  3. Revokes all active refresh tokens for the user
+//  4. Enqueues a user.delete outbox event (no-op in B1; real in B2)
+//
+// Idempotent: calling this on an already-deleted user returns nil.
+//
+// The outbox event mirrors the soft-delete into Supabase chat_users (B2).
+// Hard-delete cascade across Supabase is deferred — see docs/supabase-chat-deferred-features.md
+// "Account deletion cascade across Supabase".
+func (s *Service) DeleteAccount(ctx context.Context, userID uuid.UUID) error {
+	return s.repo.DeleteAccount(ctx, userID, s.outbox)
 }

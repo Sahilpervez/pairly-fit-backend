@@ -32,6 +32,7 @@ type UserRepository interface {
 	CompleteOnboarding(ctx context.Context, userID uuid.UUID) error
 	GetPublicProfile(ctx context.Context, viewerID, targetID uuid.UUID) (*PublicProfileResponse, error)
 	GetInterestsAll(ctx context.Context) ([]Interest, error)
+	DeleteAccount(ctx context.Context, userID uuid.UUID, outbox OutboxEnqueuer) error
 }
 
 // PGRepository is the PostgreSQL implementation of UserRepository using GORM.
@@ -331,4 +332,46 @@ func (r *PGRepository) GetInterestsAll(ctx context.Context) ([]Interest, error) 
 		return nil, fmt.Errorf("getting all interests: %w", err)
 	}
 	return interests, nil
+}
+
+// DeleteAccount soft-deletes the user: sets deleted_at, nulls email/phone,
+// revokes all refresh tokens, and enqueues the outbox event — all in one transaction.
+func (r *PGRepository) DeleteAccount(ctx context.Context, userID uuid.UUID, enqueuer OutboxEnqueuer) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 1. Soft-delete and null out unique-constraint columns.
+		// The partial unique indexes on email and phone exclude deleted_at IS NOT NULL
+		// (see migration 000012), so nulling them is not strictly required for correctness
+		// but is defensive: it frees those values for re-signup after deletion.
+		if err := tx.Exec(`
+			UPDATE users
+			SET deleted_at = NOW(),
+			    email      = NULL,
+			    phone      = NULL
+			WHERE id = ? AND deleted_at IS NULL
+		`, userID).Error; err != nil {
+			return fmt.Errorf("soft-deleting user: %w", err)
+		}
+		// Already deleted — idempotent, not an error.
+
+		// 2. Revoke all active refresh tokens (raw SQL to avoid circular import with auth package).
+		if err := tx.Exec(`
+			UPDATE refresh_tokens
+			SET revoked_at = NOW()
+			WHERE user_id = ? AND revoked_at IS NULL
+		`, userID).Error; err != nil {
+			return fmt.Errorf("revoking refresh tokens: %w", err)
+		}
+
+		// 3. Enqueue outbox event (no-op in B1; real write in B2).
+		// This call is inside the transaction — if the transaction rolls back,
+		// the log message fires but no persistent side-effect occurs (B1 stub).
+		// In B2, the real Enqueue will INSERT into supabase_outbox within this txn.
+		if err := enqueuer.Enqueue(ctx, "user.delete", userID, map[string]any{
+			"user_id": userID,
+		}); err != nil {
+			return fmt.Errorf("enqueueing user.delete: %w", err)
+		}
+
+		return nil
+	})
 }

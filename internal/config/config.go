@@ -38,6 +38,7 @@ type Config struct {
 		ServiceRoleKey string
 		AnonKey        string
 		JWTSecret      string
+		JWTTokenTTL    time.Duration // default 1h; env SUPABASE_JWT_TOKEN_TTL
 	}
 	BlobStore string
 	S3        struct {
@@ -125,6 +126,11 @@ func Load() (*Config, error) {
 	cfg.Supabase.ServiceRoleKey = getEnv("SUPABASE_SERVICE_ROLE_KEY", "")
 	cfg.Supabase.AnonKey = getEnv("SUPABASE_ANON_KEY", "")
 	cfg.Supabase.JWTSecret = getEnv("SUPABASE_JWT_SECRET", "")
+	supabaseJWTTTL, err := time.ParseDuration(getEnv("SUPABASE_JWT_TOKEN_TTL", "1h"))
+	if err != nil {
+		return nil, fmt.Errorf("invalid SUPABASE_JWT_TOKEN_TTL: %w", err)
+	}
+	cfg.Supabase.JWTTokenTTL = supabaseJWTTTL
 
 	cfg.BlobStore = getEnv("BLOB_STORE", "supabase")
 	cfg.S3.Region = getEnv("S3_REGION", "us-east-1")

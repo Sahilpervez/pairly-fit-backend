@@ -38,10 +38,18 @@ type RefreshRequest struct {
 
 // AuthResponse is returned after successful authentication.
 type AuthResponse struct {
-	AccessToken  string        `json:"access_token"`
-	RefreshToken string        `json:"refresh_token"`
-	ExpiresIn    int64         `json:"expires_in"`
-	User         *UserResponse `json:"user"`
+	AccessToken            string        `json:"access_token"`
+	RefreshToken           string        `json:"refresh_token"`
+	ExpiresIn              int64         `json:"expires_in"`
+	SupabaseToken          string        `json:"supabase_token"`            // empty on soft-fail
+	SupabaseTokenExpiresIn int64         `json:"supabase_token_expires_in"` // 0 on soft-fail
+	User                   *UserResponse `json:"user"`
+}
+
+// SupabaseTokenResponse is returned by POST /auth/supabase-token.
+type SupabaseTokenResponse struct {
+	SupabaseToken          string `json:"supabase_token"`
+	SupabaseTokenExpiresIn int64  `json:"supabase_token_expires_in"`
 }
 
 // UserResponse is the public view of a user.
