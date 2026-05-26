@@ -174,9 +174,18 @@ If picking up cold (no in-conversation context):
   - Cleaned up a stray `worker` ELF binary at repo root (not gitignored explicitly but won't recur once committed).
 
 ### Known gaps to flag for trace
-1. No new unit tests for the outbox package's real implementation (model / repo / service / dispatchers). Forge wrote zero tests for the new code; same pattern as B1. Trace should add unit tests for `Service.Enqueue`, `Service.Run` (table-driven with fake dispatcher), `Registry.Dispatch` (handler-not-found + handler-error cases), `UpsertChatUser` / `SoftDeleteChatUser` (with httptest server). Repository methods stay integration-level (docker smoke covers).
-2. No docker smoke yet for B2. The full end-to-end is: signup → app enqueues `user.upsert` → worker drains → row appears in Supabase `chat_users` table. Trace should run this against the hosted project.
+1. ~~No new unit tests for the outbox package's real implementation~~ ✅ CLOSED 2026-05-26 via trace pass — see "B2 unit tests landed" block below.
+2. ~~No docker smoke yet for B2~~ ✅ CLOSED 2026-05-26 by parent before commit (smoke results captured in the Verification block above).
 3. Dockerfile builds 3 binaries — image size grows. Acceptable for v1; ledger-worthy if it doubles again.
+
+### B2 unit tests landed (2026-05-26, via trace + parent cleanup)
+- `internal/outbox/service_test.go` (421 lines, 11 tests): NewService defaults + override; Enqueue write + JSON round-trip + repo-error propagation; drainOnce decision tree (happy path, MarkRetry below cap, MarkDead at cap, ctx-cancel exit); backoffWithJitter monotonic growth (25-sample majority) + 30-min cap (50-sample bounded).
+- `internal/outbox/dispatchers_test.go` (261 lines, 9 tests): Registry (known event dispatches, unknown event skip-with-warn returns nil, handler error propagates); UserUpsertHandler (happy path, malformed JSON, client error); UserDeleteHandler (mirror).
+- `internal/supabase/client_test.go` (247 lines, 10 tests): UpsertChatUser via httptest server — verifies URL, method, apikey + Authorization + Content-Type + Prefer headers, 201/204 success, 4xx/5xx error propagation, ctx forwarding; SoftDeleteChatUser — verifies PATCH path with query filter, body shape, 204 success, error paths.
+- Repository PG methods stay integration-level — neither `dockertest` nor `testcontainers-go` is in go.sum; coverage lives in docker smoke (verified GREEN at `ca1226c` time).
+- Pattern: hand-written fakes per consumer-local style; `fakeWarnLogger` captures slog `Warn(msg, args...)` calls for kv-arg assertions.
+- Parent cleanup: removed unused `claimCallCount` helper + modernized two `for i := 0; i < N; i++` loops to `for range N` (Go 1.22+ idiom, matches linter expectation).
+- Zero production-code bugs caught.
 
 ## Outstanding before B3 starts
 
@@ -184,11 +193,11 @@ B1 (closed):
 - [x] B1 implementation + tests committed (`6cf4e36` + `62b7552`)
 - [x] Hosted Supabase deploy + docker smoke (2026-05-25)
 
-B2 (current):
-- [x] B2 spec landed at `docs/phase5-b2-spec.md` (2026-05-26)
-- [x] B2 implementation: build clean, vet clean, all existing tests pass (Q1/Q2/Q3 + Q4 user.delete dispatcher all baked in)
-- [x] B2 docker smoke (2026-05-26): signup → outbox enqueue → worker drain in 2s → chat_users row in hosted Supabase; DELETE /users/me → user.delete drain in 2s → deleted_at populated; SIGTERM clean; /healthz live
-- [ ] B2 unit tests for new outbox code (Forge skipped — same gap as B1; trace pass needed for Service.Enqueue / Run / Registry / Supabase client httptest)
-- [ ] B2 commit (suggested header: `feat(chat): phase 5 B2 — outbox + worker drain`)
+B2 (closed):
+- [x] Spec landed (2026-05-26, `docs/phase5-b2-spec.md`)
+- [x] Implementation committed (`ca1226c` — feat(chat): phase 5 B2 — outbox + worker drain)
+- [x] Docker smoke against hosted Supabase (2026-05-26, both event types drain in 2s; deleted_at populated; SIGTERM clean; /healthz live)
+- [x] Unit tests landed (2026-05-26 via trace — 30 new tests across 3 files; see "B2 unit tests landed" block above)
+- [ ] Test commit (suggested header: `test(chat): phase 5 B2 unit tests for outbox drain + supabase REST client`)
 
-When B2 is verified + committed → spawn quill for B3 (webhook + pg_net + HMAC + Vault per design §K-B3).
+When the test commit lands → spawn quill for B3 (webhook + pg_net + HMAC + Vault per design §K-B3).

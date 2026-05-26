@@ -1,0 +1,247 @@
+package supabase
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/pairly/fit-backend/internal/outbox"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// capturedRequest snapshots the parts of an inbound request a test asserts on.
+// We can't keep *http.Request long after the handler returns because Body is
+// a one-shot reader.
+type capturedRequest struct {
+	method string
+	path   string
+	query  string
+	header http.Header
+	body   []byte
+}
+
+// newMockSupabase spins up an httptest.NewServer whose handler records the
+// inbound request and returns the supplied status code with an optional body.
+// Returns the server (for URL) and a pointer the test reads after the call.
+func newMockSupabase(t *testing.T, status int, respBody string) (*httptest.Server, *capturedRequest, *sync.Mutex) {
+	t.Helper()
+	captured := &capturedRequest{}
+	mu := &sync.Mutex{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		body, _ := io.ReadAll(r.Body)
+		captured.method = r.Method
+		captured.path = r.URL.Path
+		captured.query = r.URL.RawQuery
+		captured.header = r.Header.Clone()
+		captured.body = body
+
+		if respBody != "" {
+			w.Header().Set("Content-Type", "application/json")
+		}
+		w.WriteHeader(status)
+		if respBody != "" {
+			_, _ = w.Write([]byte(respBody))
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server, captured, mu
+}
+
+// --- UpsertChatUser ----------------------------------------------------------
+
+// TestClient_UpsertChatUser_PostsToCorrectURL verifies the request shape:
+// POST /rest/v1/chat_users?on_conflict=id with the required headers and a
+// JSON body containing the payload fields.
+func TestClient_UpsertChatUser_PostsToCorrectURL(t *testing.T) {
+	server, captured, mu := newMockSupabase(t, http.StatusCreated, "")
+	const key = "service-role-key-XYZ"
+	c := New(server.URL, key)
+
+	avatar := "https://example.com/a.jpg"
+	payload := outbox.UserUpsertPayload{
+		UserID:         uuid.New(),
+		DisplayName:    "alice",
+		AvatarURL:      &avatar,
+		VerifiedGender: "verified",
+		IsBanned:       false,
+	}
+	err := c.UpsertChatUser(context.Background(), payload)
+	require.NoError(t, err)
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	assert.Equal(t, http.MethodPost, captured.method, "must POST")
+	assert.Equal(t, "/rest/v1/chat_users", captured.path, "path must be /rest/v1/chat_users")
+	assert.Equal(t, "on_conflict=id", captured.query, "query must include on_conflict=id")
+
+	// Required headers.
+	assert.Equal(t, key, captured.header.Get("apikey"), "apikey header must equal service-role key")
+	assert.Equal(t, "Bearer "+key, captured.header.Get("Authorization"),
+		"Authorization header must be Bearer <service-role-key>")
+	assert.Equal(t, "application/json", captured.header.Get("Content-Type"))
+	prefer := captured.header.Get("Prefer")
+	assert.Contains(t, prefer, "resolution=merge-duplicates",
+		"Prefer header must include resolution=merge-duplicates")
+
+	// Body shape — JSON containing the documented keys.
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(captured.body, &body))
+	assert.Equal(t, payload.UserID.String(), body["id"])
+	assert.Equal(t, payload.DisplayName, body["display_name"])
+	assert.Equal(t, avatar, body["avatar_url"])
+	assert.Equal(t, payload.VerifiedGender, body["verified_gender"])
+	assert.Equal(t, false, body["is_banned"])
+	assert.Contains(t, body, "updated_at", "body must include updated_at")
+}
+
+// TestClient_UpsertChatUser_2xxOK verifies that 201/200/204 responses
+// return nil. Per the spec, all 2xx codes are success.
+func TestClient_UpsertChatUser_2xxOK(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusCreated, http.StatusNoContent} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			server, _, _ := newMockSupabase(t, status, "")
+			c := New(server.URL, "key")
+			err := c.UpsertChatUser(context.Background(), outbox.UserUpsertPayload{
+				UserID: uuid.New(),
+			})
+			assert.NoError(t, err, "status %d must be success", status)
+		})
+	}
+}
+
+// TestClient_UpsertChatUser_409Conflict verifies the idempotent path:
+// 409 + merge-duplicates is treated as success.
+func TestClient_UpsertChatUser_409Conflict(t *testing.T) {
+	server, _, _ := newMockSupabase(t, http.StatusConflict, `{"code":"23505"}`)
+	c := New(server.URL, "key")
+
+	err := c.UpsertChatUser(context.Background(), outbox.UserUpsertPayload{UserID: uuid.New()})
+	assert.NoError(t, err, "409 must be treated as success (idempotent upsert)")
+}
+
+// TestClient_UpsertChatUser_4xxError verifies that 4xx responses other
+// than 409 return an error containing the status code.
+func TestClient_UpsertChatUser_4xxError(t *testing.T) {
+	server, _, _ := newMockSupabase(t, http.StatusBadRequest, `{"error":"bad request"}`)
+	c := New(server.URL, "key")
+
+	err := c.UpsertChatUser(context.Background(), outbox.UserUpsertPayload{UserID: uuid.New()})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "400", "error must include 400 status code")
+}
+
+// TestClient_UpsertChatUser_5xxError verifies that 5xx responses return
+// an error containing the status code.
+func TestClient_UpsertChatUser_5xxError(t *testing.T) {
+	server, _, _ := newMockSupabase(t, http.StatusInternalServerError, "")
+	c := New(server.URL, "key")
+
+	err := c.UpsertChatUser(context.Background(), outbox.UserUpsertPayload{UserID: uuid.New()})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "500", "error must include 500 status code")
+}
+
+// TestClient_UpsertChatUser_ForwardsContext verifies that the client uses
+// the supplied context — a context cancelled before the call aborts the
+// request before any HTTP I/O. We use a buffered chan signal so the read
+// is race-safe.
+func TestClient_UpsertChatUser_ForwardsContext(t *testing.T) {
+	handlerCalled := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		select {
+		case handlerCalled <- struct{}{}:
+		default:
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+
+	c := New(server.URL, "key")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // cancel immediately
+
+	err := c.UpsertChatUser(ctx, outbox.UserUpsertPayload{UserID: uuid.New()})
+	require.Error(t, err, "cancelled context must cause an error")
+
+	select {
+	case <-handlerCalled:
+		t.Fatal("handler must not be invoked when ctx is pre-cancelled")
+	default:
+	}
+}
+
+// --- SoftDeleteChatUser ------------------------------------------------------
+
+// TestClient_SoftDeleteChatUser_PatchesCorrectURL verifies the PATCH
+// request shape: PATCH /rest/v1/chat_users?id=eq.<uuid> with deleted_at
+// in the body.
+func TestClient_SoftDeleteChatUser_PatchesCorrectURL(t *testing.T) {
+	server, captured, mu := newMockSupabase(t, http.StatusNoContent, "")
+	const key = "service-role-key"
+	c := New(server.URL, key)
+
+	userID := uuid.New()
+	err := c.SoftDeleteChatUser(context.Background(), userID)
+	require.NoError(t, err)
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	assert.Equal(t, http.MethodPatch, captured.method, "must PATCH")
+	assert.Equal(t, "/rest/v1/chat_users", captured.path)
+	assert.Contains(t, captured.query, "id=eq."+userID.String(),
+		"query must select row by id; got %q", captured.query)
+
+	// Headers.
+	assert.Equal(t, key, captured.header.Get("apikey"))
+	assert.Equal(t, "Bearer "+key, captured.header.Get("Authorization"))
+	assert.Equal(t, "application/json", captured.header.Get("Content-Type"))
+
+	// Body includes deleted_at.
+	bodyStr := string(captured.body)
+	assert.True(t, strings.Contains(bodyStr, "deleted_at"),
+		"body must include deleted_at; got %q", bodyStr)
+}
+
+// TestClient_SoftDeleteChatUser_2xxOK verifies success for 200/204.
+func TestClient_SoftDeleteChatUser_2xxOK(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusNoContent} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			server, _, _ := newMockSupabase(t, status, "")
+			c := New(server.URL, "key")
+			err := c.SoftDeleteChatUser(context.Background(), uuid.New())
+			assert.NoError(t, err, "status %d must be success", status)
+		})
+	}
+}
+
+// TestClient_SoftDeleteChatUser_4xxError verifies that 4xx returns an
+// error containing the status code.
+func TestClient_SoftDeleteChatUser_4xxError(t *testing.T) {
+	server, _, _ := newMockSupabase(t, http.StatusUnauthorized, "")
+	c := New(server.URL, "key")
+
+	err := c.SoftDeleteChatUser(context.Background(), uuid.New())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "401", "error must include 401 status code")
+}
+
+// TestClient_SoftDeleteChatUser_5xxError verifies 5xx returns an error.
+func TestClient_SoftDeleteChatUser_5xxError(t *testing.T) {
+	server, _, _ := newMockSupabase(t, http.StatusBadGateway, "")
+	c := New(server.URL, "key")
+
+	err := c.SoftDeleteChatUser(context.Background(), uuid.New())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "502", "error must include 502 status code")
+}
