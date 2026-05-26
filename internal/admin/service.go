@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 var ErrNotFound = errors.New("not found")
@@ -12,7 +13,7 @@ var ErrNotFound = errors.New("not found")
 // OutboxEnqueuer is the consumer-local interface for admin.Service.
 // Satisfied structurally by *outbox.StubEnqueuer (B1) and *outbox.Service (B2+).
 type OutboxEnqueuer interface {
-	Enqueue(ctx context.Context, eventType string, aggregateID uuid.UUID, payload any) error
+	Enqueue(ctx context.Context, tx *gorm.DB, eventType string, aggregateID uuid.UUID, payload any) error
 }
 
 type AdminRepository interface {

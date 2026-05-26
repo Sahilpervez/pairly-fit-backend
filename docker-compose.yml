@@ -47,5 +47,25 @@ services:
       timeout: 5s
       retries: 5
 
+  worker:
+    build: .
+    entrypoint: ["/worker"]
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgres://pairly:pairly@postgres:5432/pairly?sslmode=disable
+      APP_ENV: development
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:9090/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
 volumes:
   pg_data:

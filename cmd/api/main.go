@@ -120,8 +120,21 @@ func main() {
 		supabaseJWT = nil
 	}
 
-	// B1 outbox stub: real dispatcher lands in B2.
-	outboxStub := outbox.NewStubEnqueuer()
+	// B2 outbox: real service writing to supabase_outbox.
+	// The API only enqueues — it never calls Run. The worker binary drains.
+	outboxRepo := outbox.NewPGRepository(database)
+	outboxRegistry := outbox.NewRegistry(slogger)
+	// Dispatchers are registered in cmd/worker/main.go; the API only enqueues.
+	// The registry here is empty intentionally — the API does not dispatch.
+	outboxSvc := outbox.NewService(
+		outboxRepo,
+		database,
+		outboxRegistry,
+		slogger,
+		cfg.Outbox.PollInterval,
+		cfg.Outbox.BatchSize,
+		cfg.Outbox.MaxAttempts,
+	)
 
 	var faceVerif auth.Verifier = &auth.StubVerifier{}
 
@@ -156,8 +169,8 @@ func main() {
 	matchSvc := match.NewService(matchRepo)
 	coachSvc := coach.NewService(coachRepo, coachUsers, slogger)
 	moderationSvc := moderation.NewService(moderationRepo)
-	authSvc := auth.NewService(authRepo, jwt, supabaseJWT, cfg, faceVerif, emailer, fbVerif)
-	userSvc := user.NewService(userRepo, blob, cfg, outboxStub)
+	authSvc := auth.NewService(authRepo, jwt, supabaseJWT, cfg, faceVerif, emailer, fbVerif, outboxSvc, database)
+	userSvc := user.NewService(userRepo, blob, cfg, outboxSvc)
 	eventSvc := event.NewService(eventRepo, cfg.QR.HMACSecret)
 	qrSvc := qr.NewService(qrRepo, cfg.QR.HMACSecret)
 	subscriptionSvc := subscription.NewService(subscriptionRepo, cfg, slogger)
@@ -171,7 +184,7 @@ func main() {
 	bookingSvc := booking.NewService(bookingRepo, notifSvc, slogger)
 	nutritionistSvc := nutritionist.NewService(nutritionistRepo, nutritionistUsers, bookingRepo, slogger)
 	upgradeSvc := upgrade.NewService(upgradeRepo, upgradeUsers, upgradeCoach, upgradeNut, cfg, notifSvc, slogger)
-	adminSvc := admin.NewService(adminRepo, outboxStub)
+	adminSvc := admin.NewService(adminRepo, outboxSvc)
 
 	// Handlers
 	authH := auth.NewHandler(authSvc)

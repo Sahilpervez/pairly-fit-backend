@@ -30,7 +30,8 @@ func TestStubEnqueuer_Enqueue_AlwaysNil(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := s.Enqueue(context.Background(), tt.eventType, tt.aggregateID, tt.payload)
+			// tx is nil — StubEnqueuer ignores it.
+			err := s.Enqueue(context.Background(), nil, tt.eventType, tt.aggregateID, tt.payload)
 			assert.NoError(t, err, "StubEnqueuer.Enqueue must always return nil")
 		})
 	}
@@ -50,7 +51,7 @@ func TestStubEnqueuer_Enqueue_LogsCallSite(t *testing.T) {
 	eventType := "user.delete"
 	aggregateID := uuid.New()
 
-	err := s.Enqueue(context.Background(), eventType, aggregateID, nil)
+	err := s.Enqueue(context.Background(), nil, eventType, aggregateID, nil)
 	require.NoError(t, err)
 
 	logged := buf.String()
@@ -65,6 +66,6 @@ func TestStubEnqueuer_Enqueue_LogsCallSite(t *testing.T) {
 func TestStubEnqueuer_Enqueue_NilPayloadOK(t *testing.T) {
 	s := NewStubEnqueuer()
 	assert.NotPanics(t, func() {
-		_ = s.Enqueue(context.Background(), "user.delete", uuid.New(), nil)
+		_ = s.Enqueue(context.Background(), nil, "user.delete", uuid.New(), nil)
 	}, "nil payload must not panic")
 }

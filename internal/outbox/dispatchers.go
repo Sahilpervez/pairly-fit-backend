@@ -1,0 +1,129 @@
+package outbox
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// Dispatcher routes an outbox event to the correct handler.
+// A single interface allows the worker to swap implementations in tests.
+type Dispatcher interface {
+	Dispatch(ctx context.Context, event Outbox) error
+}
+
+// EventHandler handles a single event type.
+type EventHandler func(ctx context.Context, event Outbox) error
+
+// Registry routes events to handlers by event_type.
+// Unknown event types are logged and skipped (not dead-lettered) so that
+// new event types deployed in a later phase don't cause dead-letter spam
+// when the worker hasn't been updated yet.
+type Registry struct {
+	handlers map[string]EventHandler
+	log      interface{ Warn(msg string, args ...any) }
+}
+
+// NewRegistry creates an empty Registry.
+func NewRegistry(log interface{ Warn(msg string, args ...any) }) *Registry {
+	return &Registry{
+		handlers: make(map[string]EventHandler),
+		log:      log,
+	}
+}
+
+// Register adds a handler for the given eventType. Call before Run.
+func (r *Registry) Register(eventType string, h EventHandler) {
+	r.handlers[eventType] = h
+}
+
+// Dispatch looks up the handler for event.EventType and calls it.
+// Returns an error only if the handler returns an error.
+// Unknown event types are warned about and skipped (return nil).
+func (r *Registry) Dispatch(ctx context.Context, event Outbox) error {
+	h, ok := r.handlers[event.EventType]
+	if !ok {
+		r.log.Warn("outbox: no handler for event_type",
+			"event_type", event.EventType,
+			"aggregate_id", event.AggregateID,
+		)
+		return nil // skip — do not dead-letter; a future worker version will handle it
+	}
+	return h(ctx, event)
+}
+
+// ---- user.upsert handler ----
+
+// UserUpsertPayload is the payload shape for the user.upsert event.
+// Producer: auth.Service.issueTokens (on every login/signup/oauth/face-scan).
+// Worker action: INSERT INTO chat_users ON CONFLICT (id) DO UPDATE.
+type UserUpsertPayload struct {
+	UserID         uuid.UUID  `json:"user_id"`
+	DisplayName    string     `json:"display_name"`
+	AvatarURL      *string    `json:"avatar_url"`
+	VerifiedGender string     `json:"verified_gender"`
+	IsBanned       bool       `json:"is_banned"`
+	DeletedAt      *time.Time `json:"deleted_at"`
+}
+
+// NewUserUpsertHandler returns an EventHandler that upserts chat_users via
+// the Supabase PostgREST REST API using the service-role key.
+// The SupabaseRestClient parameter must implement the UpsertChatUser method.
+func NewUserUpsertHandler(client SupabaseRestClient) EventHandler {
+	return func(ctx context.Context, event Outbox) error {
+		var payload UserUpsertPayload
+		if err := UnmarshalPayload(event.Payload, &payload); err != nil {
+			return fmt.Errorf("user.upsert unmarshal: %w", err)
+		}
+		return client.UpsertChatUser(ctx, payload)
+	}
+}
+
+// ---- user.delete handler ----
+
+// UserDeletePayload is the payload shape for the user.delete event.
+// Producer: user.Service.DeleteAccount and admin.Service.DeleteUser.
+// Worker action: UPDATE chat_users SET deleted_at=now() WHERE id=?.
+type UserDeletePayload struct {
+	UserID uuid.UUID `json:"user_id"`
+}
+
+// NewUserDeleteHandler returns an EventHandler that soft-deletes a chat_users
+// row via Supabase PostgREST PATCH. The operation is idempotent — an already
+// soft-deleted row accepts the same UPDATE without error.
+func NewUserDeleteHandler(client SupabaseRestClient) EventHandler {
+	return func(ctx context.Context, event Outbox) error {
+		var payload UserDeletePayload
+		if err := UnmarshalPayload(event.Payload, &payload); err != nil {
+			return fmt.Errorf("user.delete unmarshal: %w", err)
+		}
+		return client.SoftDeleteChatUser(ctx, payload.UserID)
+	}
+}
+
+// SupabaseRestClient is the minimal interface that dispatchers need from the
+// Supabase HTTP client. Declared here (consumer-local pattern) so that
+// internal/outbox does not import internal/supabase.
+// *supabase.Client satisfies this interface structurally.
+type SupabaseRestClient interface {
+	UpsertChatUser(ctx context.Context, payload UserUpsertPayload) error
+	SoftDeleteChatUser(ctx context.Context, userID uuid.UUID) error
+}
+
+// ---- Event catalogue (B2 implements user.upsert and user.delete end-to-end) ----
+//
+// The full catalogue is documented below so that B5/B6/etc. can register
+// additional handlers without touching this comment block. Each entry names
+// its producing phase and the Supabase target operation.
+//
+// | event_type                    | Phase | Producer                              | Supabase target                                          |
+// |-------------------------------|-------|---------------------------------------|----------------------------------------------------------|
+// | user.upsert                   |  B2   | auth.Service.issueTokens              | INSERT chat_users ON CONFLICT DO UPDATE                  |
+// | user.delete                   |  B2   | user.Service.DeleteAccount            | UPDATE chat_users SET deleted_at=now()                   |
+// | conversation.create.dm        |  B5   | discovery.Service (mutual-match path) | INSERT conversations (kind='dm') + 2 chat_participants   |
+// | conversation.create.coach_dm  |  B6   | booking.Service.Confirm               | INSERT conversations (kind='coach_dm') + 2 participants  |
+// | conversation.archive          |  B5+B6| match.Service.Unmatch / booking.Cancel| UPDATE conversations SET deleted_at=now()                |
+// | block.upsert                  | later | moderation.Service.Block              | INSERT chat_blocks ON CONFLICT DO NOTHING                |
+// | block.delete                  | later | moderation.Service.Unblock            | DELETE FROM chat_blocks                                  |

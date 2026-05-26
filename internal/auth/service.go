@@ -14,6 +14,7 @@ import (
 	"github.com/pairly/fit-backend/internal/email"
 	"github.com/pairly/fit-backend/internal/platform/httpx"
 	"golang.org/x/crypto/bcrypt"
+	"gorm.io/gorm"
 )
 
 var (
@@ -21,6 +22,13 @@ var (
 	ErrBadRequest   = errors.New("bad request")
 	ErrConflict     = errors.New("conflict")
 )
+
+// OutboxEnqueuer is the consumer-local interface for auth.Service.
+// Satisfied structurally by *outbox.StubEnqueuer (B1) and *outbox.Service (B2+).
+// Declared here (not imported from internal/outbox) per design §B.6.1.
+type OutboxEnqueuer interface {
+	Enqueue(ctx context.Context, tx *gorm.DB, eventType string, aggregateID uuid.UUID, payload any) error
+}
 
 // Service handles authentication business logic.
 type Service struct {
@@ -31,6 +39,8 @@ type Service struct {
 	faceVerif   Verifier
 	emailer     email.Emailer
 	fbVerif     FirebaseVerifier
+	outbox      OutboxEnqueuer // nil-safe; when nil, enqueue is skipped
+	db          *gorm.DB       // needed to pass tx to Enqueue inside issueTokens
 }
 
 // NewService creates a new auth Service.
@@ -42,6 +52,8 @@ func NewService(
 	faceVerif Verifier,
 	emailer email.Emailer,
 	fbVerif FirebaseVerifier,
+	outbox OutboxEnqueuer, // pass *outbox.Service from cmd/api/main.go
+	db *gorm.DB,           // used for outbox enqueue transaction
 ) *Service {
 	return &Service{
 		repo:        repo,
@@ -51,6 +63,8 @@ func NewService(
 		faceVerif:   faceVerif,
 		emailer:     emailer,
 		fbVerif:     fbVerif,
+		outbox:      outbox,
+		db:          db,
 	}
 }
 
@@ -283,27 +297,51 @@ func (s *Service) Me(ctx context.Context, userID uuid.UUID) (*User, error) {
 	return user, nil
 }
 
-// issueTokens creates a new access + refresh token pair for a user.
+// issueTokens creates a new access + refresh token pair for a user,
+// and enqueues user.upsert in a single transaction (B2+).
 func (s *Service) issueTokens(ctx context.Context, user *User) (*AuthResponse, error) {
 	raw, hash, err := GenerateRefreshToken()
 	if err != nil {
 		return nil, fmt.Errorf("generating refresh token: %w", err)
 	}
 
-	refreshToken := &RefreshToken{
-		ID:        uuid.New(),
-		UserID:    user.ID,
-		TokenHash: hash,
-		ExpiresAt: time.Now().Add(s.cfg.JWT.RefreshTTL),
-	}
-	if err := s.repo.CreateRefreshToken(ctx, refreshToken); err != nil {
-		return nil, fmt.Errorf("storing refresh token: %w", err)
+	var accessToken string
+	inner := func(tx *gorm.DB) error {
+		refreshToken := &RefreshToken{
+			ID:        uuid.New(),
+			UserID:    user.ID,
+			TokenHash: hash,
+			ExpiresAt: time.Now().Add(s.cfg.JWT.RefreshTTL),
+		}
+		if err := s.repo.CreateRefreshToken(ctx, refreshToken); err != nil {
+			return fmt.Errorf("storing refresh token: %w", err)
+		}
+
+		if s.outbox != nil {
+			payload := buildUserUpsertPayload(user)
+			if err := s.outbox.Enqueue(ctx, tx, "user.upsert", user.ID, payload); err != nil {
+				// Soft-fail: enqueue failure must not break login.
+				// Log and continue — the user will get a user.upsert on next login.
+				slog.WarnContext(ctx, "outbox enqueue user.upsert failed (soft-fail)",
+					"user_id", user.ID, "error", err)
+			}
+		}
+
+		var signErr error
+		genderVerified := user.VerifiedGender == string(domain.GenderMale) || user.VerifiedGender == string(domain.GenderFemale)
+		accessToken, _, signErr = s.jwt.SignAccessToken(user.ID, domain.Role(user.Role), genderVerified, string(domain.TierFree))
+		return signErr
 	}
 
-	genderVerified := user.VerifiedGender == string(domain.GenderMale) || user.VerifiedGender == string(domain.GenderFemale)
-	accessToken, _, err := s.jwt.SignAccessToken(user.ID, domain.Role(user.Role), genderVerified, string(domain.TierFree))
+	// Wrap in a transaction when a real DB is configured; tests may pass nil
+	// (no outbox enqueue happens in that case anyway — see s.outbox check above).
+	if s.db != nil {
+		err = s.db.WithContext(ctx).Transaction(inner)
+	} else {
+		err = inner(nil)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("signing access token: %w", err)
+		return nil, fmt.Errorf("issue tokens tx: %w", err)
 	}
 
 	resp := &AuthResponse{
@@ -328,6 +366,33 @@ func (s *Service) issueTokens(ctx context.Context, user *User) (*AuthResponse, e
 	}
 
 	return resp, nil
+}
+
+// buildUserUpsertPayload constructs the user.upsert payload from an auth.User.
+// The display_name field uses the email prefix as a placeholder since profiles
+// live in user.Profile (cross-domain read from auth.Service is not possible
+// without import cycle). B5 should extend this with real profile data.
+// Empty email (phone-only signup) produces an empty display_name.
+func buildUserUpsertPayload(user *User) map[string]any {
+	displayName := ""
+	if user.Email != nil {
+		// Fallback: email prefix as temporary display name.
+		// Profiles live in user.Profile; auth.Service cannot read them.
+		for i, c := range *user.Email {
+			if c == '@' {
+				displayName = (*user.Email)[:i]
+				break
+			}
+		}
+	}
+	return map[string]any{
+		"user_id":         user.ID,
+		"display_name":    displayName,
+		"avatar_url":      nil,
+		"verified_gender": user.VerifiedGender,
+		"is_banned":       false,
+		"deleted_at":      user.DeletedAt,
+	}
 }
 
 // MintSupabaseToken mints a fresh Supabase JWT for the given user.

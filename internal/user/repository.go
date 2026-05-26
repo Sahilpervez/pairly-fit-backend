@@ -362,11 +362,9 @@ func (r *PGRepository) DeleteAccount(ctx context.Context, userID uuid.UUID, enqu
 			return fmt.Errorf("revoking refresh tokens: %w", err)
 		}
 
-		// 3. Enqueue outbox event (no-op in B1; real write in B2).
-		// This call is inside the transaction — if the transaction rolls back,
-		// the log message fires but no persistent side-effect occurs (B1 stub).
-		// In B2, the real Enqueue will INSERT into supabase_outbox within this txn.
-		if err := enqueuer.Enqueue(ctx, "user.delete", userID, map[string]any{
+		// 3. Enqueue outbox event (stub in B1; real write in B2).
+		// Pass tx so the INSERT into supabase_outbox is atomic with this txn.
+		if err := enqueuer.Enqueue(ctx, tx, "user.delete", userID, map[string]any{
 			"user_id": userID,
 		}); err != nil {
 			return fmt.Errorf("enqueueing user.delete: %w", err)

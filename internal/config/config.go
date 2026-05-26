@@ -76,6 +76,11 @@ type Config struct {
 	AutoApproveUpgrades  bool
 	FreeSwipesPerDay     int
 	FreeSuperlikesPerDay int
+	Outbox               struct {
+		PollInterval time.Duration // OUTBOX_POLL_INTERVAL; default 2s
+		BatchSize    int           // OUTBOX_BATCH_SIZE; default 50
+		MaxAttempts  int           // OUTBOX_MAX_ATTEMPTS; default 10
+	}
 }
 
 func Load() (*Config, error) {
@@ -169,6 +174,14 @@ func Load() (*Config, error) {
 	cfg.AutoApproveUpgrades = getBoolEnv("AUTO_APPROVE_UPGRADES", false)
 	cfg.FreeSwipesPerDay = getIntEnv("FREE_SWIPES_PER_DAY", 20)
 	cfg.FreeSuperlikesPerDay = getIntEnv("FREE_SUPERLIKES_PER_DAY", 1)
+
+	outboxPoll, err := time.ParseDuration(getEnv("OUTBOX_POLL_INTERVAL", "2s"))
+	if err != nil {
+		return nil, fmt.Errorf("invalid OUTBOX_POLL_INTERVAL: %w", err)
+	}
+	cfg.Outbox.PollInterval = outboxPoll
+	cfg.Outbox.BatchSize = getIntEnv("OUTBOX_BATCH_SIZE", 50)
+	cfg.Outbox.MaxAttempts = getIntEnv("OUTBOX_MAX_ATTEMPTS", 10)
 
 	return cfg, nil
 }

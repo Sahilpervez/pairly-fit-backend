@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // --- fakes -------------------------------------------------------------------
@@ -63,7 +64,7 @@ type fakeAdminOutbox struct {
 	calls int
 }
 
-func (o *fakeAdminOutbox) Enqueue(_ context.Context, _ string, _ uuid.UUID, _ any) error {
+func (o *fakeAdminOutbox) Enqueue(_ context.Context, _ *gorm.DB, _ string, _ uuid.UUID, _ any) error {
 	o.calls++
 	return nil
 }

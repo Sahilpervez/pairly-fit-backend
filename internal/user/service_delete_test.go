@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // --- fakes -------------------------------------------------------------------
@@ -99,7 +100,7 @@ type enqueueCall struct {
 	payload     any
 }
 
-func (o *fakeOutbox) Enqueue(_ context.Context, eventType string, aggregateID uuid.UUID, payload any) error {
+func (o *fakeOutbox) Enqueue(_ context.Context, _ *gorm.DB, eventType string, aggregateID uuid.UUID, payload any) error {
 	o.calls = append(o.calls, enqueueCall{
 		eventType:   eventType,
 		aggregateID: aggregateID,

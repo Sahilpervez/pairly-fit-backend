@@ -11,6 +11,7 @@ import (
 	"github.com/pairly/fit-backend/internal/domain"
 	"github.com/pairly/fit-backend/internal/platform/geo"
 	"github.com/pairly/fit-backend/internal/storage"
+	"gorm.io/gorm"
 )
 
 var (
@@ -20,7 +21,7 @@ var (
 // OutboxEnqueuer is the consumer-local interface for user.Service.
 // Satisfied structurally by *outbox.StubEnqueuer (B1) and *outbox.Service (B2+).
 type OutboxEnqueuer interface {
-	Enqueue(ctx context.Context, eventType string, aggregateID uuid.UUID, payload any) error
+	Enqueue(ctx context.Context, tx *gorm.DB, eventType string, aggregateID uuid.UUID, payload any) error
 }
 
 // Service handles user profile business logic.

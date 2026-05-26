@@ -144,7 +144,8 @@ func (r *PGRepository) DeleteUser(
 		}
 
 		// 4. Outbox event (stub in B1; B2 wires the real dispatcher).
-		if err := enqueuer.Enqueue(ctx, "user.delete", targetID, map[string]any{
+		// Pass tx so the INSERT into supabase_outbox is atomic with this txn.
+		if err := enqueuer.Enqueue(ctx, tx, "user.delete", targetID, map[string]any{
 			"user_id": targetID,
 		}); err != nil {
 			return fmt.Errorf("enqueueing user.delete (admin): %w", err)
