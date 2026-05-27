@@ -155,7 +155,8 @@ func main() {
 	bookingRepo := booking.NewPGRepository(database)
 	adminRepo := admin.NewPGRepository(database)
 
-	notifSvc := notification.NewService(notificationRepo, pusher, slogger)
+	idCache := notification.NewMessageIDCache(2048)
+	notifSvc := notification.NewService(notificationRepo, pusher, supabaseClient, idCache, slogger)
 
 	// Cross-domain adapters
 	matchNotifier := &matchNotifierAdapter{notif: notifSvc, log: slogger}
@@ -196,7 +197,7 @@ func main() {
 	upgradeH := upgrade.NewHandler(upgradeSvc)
 	coachH := coach.NewHandler(coachSvc)
 	moderationH := moderation.NewHandler(moderationSvc)
-	notificationH := notification.NewHandler(notifSvc)
+	notificationH := notification.NewHandler(notifSvc, []byte(cfg.Supabase.WebhookSecret))
 	chatH := chat.NewHandler(chatSvc)
 	subscriptionH := subscription.NewHandler(subscriptionSvc)
 	bookingH := booking.NewHandler(bookingSvc)
@@ -266,6 +267,7 @@ func wireRoutes(
 	// be throttled into 429s (which the provider would treat as failures).
 	webhookPublic := rg.Group("")
 	subscriptionH.RegisterPublic(webhookPublic)
+	notificationH.RegisterWebhook(webhookPublic)
 
 	// Authenticated surface — valid JWT required.
 	authed := rg.Group("", middleware.RequireAuth(jwt))

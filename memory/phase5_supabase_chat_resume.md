@@ -15,7 +15,7 @@
 | Brief (re-spawn doc) | ✅ DONE | claude (parent) | `docs/phase5-supabase-chat-brief.md` |
 | **B1 — Foundation** | ✅ DONE (uncommitted) | quill → forge (clipped) → claude (took over) | see below |
 | B2 — Outbox + cmd/worker | ✅ IMPL DONE (uncommitted) | quill → forge (clipped 2×) → claude (took over) | spec at docs/phase5-b2-spec.md; see B2 block below |
-| B3 — Webhook (pg_net + HMAC + Vault) | ⏳ pending | quill → forge | parallelizable with B2 |
+| B3 — Webhook (pg_net + HMAC + Vault) | ✅ IMPL DONE (uncommitted) | quill → forge (no truncation!) → claude (linter cleanups + HMAC bug fix) | spec at docs/phase5-b3-spec.md; see B3 block below |
 | B4 — Storage (bucket, RLS, presign) | ⏳ pending | quill → forge | depends on B1, B2 |
 | B5 — Match → conversation provisioning (dm) | ⏳ pending | quill → forge | depends on B1, B2, B3 |
 | B6 — Booking → conversation provisioning (coach_dm) | ⏳ pending | quill → forge | depends on B5 |
@@ -187,17 +187,110 @@ If picking up cold (no in-conversation context):
 - Parent cleanup: removed unused `claimCallCount` helper + modernized two `for i := 0; i < N; i++` loops to `for range N` (Go 1.22+ idiom, matches linter expectation).
 - Zero production-code bugs caught.
 
-## Outstanding before B3 starts
+## B3 — what landed (2026-05-26, Forge clean + parent linter cleanup + HMAC bug fix)
+
+### Files created
+- `supabase/migrations/20260526000001_webhook_vault_placeholders.sql` — idempotent INSERT into `vault.secrets` for `pairly_webhook_secret` and `pairly_webhook_url` placeholders.
+- `supabase/migrations/20260526000002_message_webhook_trigger.sql` — `pgcrypto` + `pg_net` extensions (guarded), `fn_notify_new_message()` PL/pgSQL trigger function (recipient resolved in SQL via `other_participant_id`-style subquery; **canonical `jsonb_build_object(...)::text` payload for byte-stable HMAC** — see Bug Fix block below), HMAC-SHA256 hex header, `net.http_post` fire-and-forget; AFTER INSERT trigger on `public.messages`.
+- Down migrations under `supabase/down-migrations/` (operator-only).
+- `cmd/supabase-setup/main.go` — one-shot binary using `database/sql` + `lib/pq` (NOT GORM); probes `pg_proc` for `vault.update_secret` helper, branches to either the helper or raw `UPDATE vault.secrets`; idempotent; logs secret length + URL host (never plaintext).
+- `cmd/supabase-setup/main_test.go` — basic missing-row error test (36 lines, 1 test).
+- `internal/notification/webhook_test.go` — 332 lines, 16 tests covering: HMAC verify (valid/invalid/missing), idempotent replay returns 200 without 2nd FCM, presence true → skip, last_seen<90s → skip, no tokens → in-app feed row still written, full dispatch path with deeplink, MessageIDCache happy path + eviction + concurrent.
+- `internal/supabase/client_test.go` — extended with 7 tests for `IsPresent` (URL+params + empty/non-empty array + ctx forwarding + error propagation) and `GetConversationParticipants` (verifies 2-element response unmarshals correctly).
+
+### Files modified
+- `internal/notification/model.go` — added `SupabaseMessageWebhookPayload` DTO + `MessageIDCache` (map+mutex+evict-oldest-half, no external dep).
+- `internal/notification/repository.go` — added `GetLastSeenAt(ctx, userID) (time.Time, error)` reading App PG.
+- `internal/notification/service.go` — `NewService` gained `PresenceChecker` + `*MessageIDCache` + `participantsLooker` deps; new `HandleNewMessageWebhook` with the 7-step decision tree per OQ-5 (feed row written BEFORE device-token check).
+- `internal/notification/handler.go` — `webhookSecret` field on Handler; new `RegisterWebhook(rg)` + `supabaseNewMessageWebhook` handler + package-level `verifyWebhookSignature` using `crypto/subtle.ConstantTimeCompare`; 64KB body cap.
+- `internal/supabase/client.go` — added `IsPresent(ctx, convID, userID) (bool, error)` (PostgREST query with `joined_at >= now - 5m`) + `GetConversationParticipants(ctx, convID) ([]uuid.UUID, error)`.
+- `internal/config/config.go` — three new REQUIRED fields: `Supabase.WebhookSecret`, `Supabase.WebhookURL`, `Supabase.DBUrl`. Service fails to start if any is unset.
+- `.env.example` — three new env vars with comments + generation hints.
+- `cmd/api/main.go` — constructs `MessageIDCache`, passes to `notification.NewService`; threads `*supabase.Client` (for IsPresent + GetConversationParticipants); mounts `notificationH.RegisterWebhook(webhookPublic)` on the existing un-throttled group alongside the subscription webhook.
+- `Dockerfile` — adds `/supabase-setup` binary (now produces 4 binaries: api, migrate, worker, supabase-setup).
+
+### Vault API path
+`cmd/supabase-setup` probes `pg_proc` at runtime to detect `vault.update_secret`. Logs the chosen path (`method=vault.update_secret helper` or `method=raw UPDATE vault.secrets`). Both implementations live in the binary; CI / dev / prod all work without code changes regardless of which Supabase Vault version is deployed.
+
+### OQ-5 — feed row before token check
+Per spec/OQ-5: the in-app `notifications` row is written BEFORE the device-token lookup. Recipients with no FCM tokens still see the message in their app on next open; only the proactive push is skipped. Implementation order is documented in `HandleNewMessageWebhook` step comments.
+
+### Forge truncation incident — none this round
+First B3 forge pass completed without truncation. Parent cleanup limited to:
+- 3 linter diagnostics: `unused log param` in `cmd/supabase-setup/main.go updateVaultSecret` (param removed + slog import dropped from main_test.go), 2× `for i := 0; i < N; i++` modernized to `for range N` in `webhook_test.go` (Go 1.22+ idiom, matches B2 style).
+
+### HMAC byte-stability bug (parent fix)
+Quill explicitly flagged a spec inconsistency: §2 SQL skeleton used `json_build_object(...)::text` then `::jsonb` for `net.http_post.body`, but §2 body bullet called for `jsonb_build_object` (compact). Forge followed the SQL skeleton verbatim. Parent caught it before smoke:
+- **Why it's a bug:** `json_build_object` returns Postgres `json` type which preserves build order and may include whitespace. Casting `::jsonb` then back to wire bytes via `pg_net` re-canonicalizes (jsonb sorts keys and strips whitespace). The HMAC computed on `v_body` (json text form) would NOT match the bytes pg_net actually sends. Go's HMAC check would 401 every webhook.
+- **Fix:** Changed to `jsonb_build_object(...)::text` in trigger function. jsonb's text form IS its canonical wire form, so HMAC bytes match pg_net output. Comment in the SQL explains the gotcha for future readers.
+- **Verification:** Locally only via build/vet/test (the bug only manifests in the docker smoke layer — fix-by-inspection is the safer path).
+
+### Verification
+**Local Go-side:**
+- `go build ./...` → clean (4 binaries: api, migrate, worker, supabase-setup).
+- `go vet ./...` → clean.
+- `go test ./internal/{auth,user,admin,outbox,supabase,notification}/... ./cmd/supabase-setup/... -race -count=1` → 7/7 packages PASS. New tests: webhook_test 16 + supabase client_test +7 (extending B2's 10 → 17) + supabase-setup main_test 1 = 24 new tests.
+
+**Migration fix during deploy (2026-05-26):**
+- First `supabase db push --linked` failed with `permission denied for function _crypto_aead_det_noncegen (SQLSTATE 42501)` — direct `INSERT INTO vault.secrets` triggers pgsodium internals the migration role can't execute on modern hosted Supabase.
+- Fix: rewrote `20260526000001_webhook_vault_placeholders.sql` to use `vault.create_secret()` SECURITY DEFINER helper inside a DO block guarded by `NOT EXISTS` checks. Re-push succeeded cleanly.
+- Both B3 migrations now applied to project `zhuqlquisogwhnlpnrwx`.
+
+**Smoke Option B (Go-side HMAC verify, 2026-05-26):**
+- Built `cmd/supabase-setup` locally; ran against `db.zhuqlquisogwhnlpnrwx.supabase.co:5432` (the project's direct hostname — note: the `aws-0-ap-south-1.pooler.supabase.com` pooler returned "tenant/user not found"; the direct hostname works).
+- `vault.update_secret` helper IS available on this project — binary logged `method=vault.update_secret helper`. Fallback path unused.
+- Vault now holds `pairly_webhook_secret` (64 hex chars) and `pairly_webhook_url`.
+- Docker compose `api` up with temporary override (FIREBASE_CREDENTIALS_PATH="", SUPABASE_WEBHOOK_SECRET=<generated>). Worker not needed for option B.
+- Webhook route confirmed live at `/api/v1/internal/webhooks/supabase/new-message` (note: under v1 group; tunnel URL in Vault must include the `/api/v1/` prefix).
+- Hand-crafted POST with Python-canonicalized JSON (sorted keys, compact separators — matches Postgres jsonb wire form):
+  - Valid HMAC → HTTP 200 ✓
+  - Invalid HMAC → HTTP 401 `{"error":{"code":"unauthorized","message":"invalid signature"}}` ✓
+  - Missing X-Pairly-Signature → HTTP 401 `{"error":{"code":"unauthorized","message":"missing signature"}}` ✓
+  - Replay same message_id → HTTP 200 in **0ms** (LRU cache hit; full decision tree at first call took 1643ms) ✓
+- Bonus: FK violation `notifications_user_id_fkey` on synthetic recipient correctly soft-failed with a WARN log; handler continued to the token check and returned 200. Confirms the soft-fail pattern works.
+
+**Smoke Option A (full tunnel + real trigger fire, 2026-05-26):**
+- Installed `cloudflared` (~30MB binary, no signup required for quick tunnels).
+- Started `cloudflared tunnel --url http://localhost:8080` → public URL `https://careful-bones-students-lanka.trycloudflare.com` (ephemeral; new on each session).
+- Verified `<tunnel>/healthz → 200` (forwarding works).
+- Re-ran `cmd/supabase-setup` with `SUPABASE_WEBHOOK_URL=<tunnel>/api/v1/internal/webhooks/supabase/new-message` to update Vault.
+- Seeded minimal test data in hosted Supabase via service-role: 2 `chat_users` + 1 `conversation` (kind='dm') + 2 `chat_participants`.
+- INSERTed a `messages` row via service-role (bypasses the `WITH CHECK (false)` placeholder).
+- **The hosted Supabase trigger fired**, `pg_net.http_post` delivered the payload through the tunnel, the API received the POST. Log evidence (the smoking gun):
+  - `path=/api/v1/internal/webhooks/supabase/new-message status=200 duration_ms=1257 client_ip=2406:da12:557:f802:3a1f:6838:4e0d:b56f` — IPv6 outbound from Supabase's infrastructure, NOT localhost.
+  - No "webhook HMAC mismatch" warning anywhere in logs — confirms `jsonb_build_object` fix produced byte-stable HMAC.
+- Cleanup: deleted test message + conversation + 2 chat_users via service-role (all → 204). Tunnel killed.
+- `docker-compose.override.yml` restored to original Firebase-mount state.
+
+**Conclusion:** Both halves of the webhook seam (SQL trigger → wire bytes → Go HMAC) are empirically verified end-to-end through real network. The `pgcrypto`/`pg_net`/`vault.create_secret`/`vault.update_secret` stack works on the hosted project as designed.
+
+### Known gaps to flag for trace / smoke
+1. **Smoke requires a public URL for Supabase to POST to.** Local dev needs ngrok / cloudflared / similar tunnel. Parent should set up tunnel before smoke or stub it differently (e.g. INSERT a `messages` row, verify the outbound `net.http_post` queued via `pg_net._http_response` audit table).
+2. The HMAC fix (jsonb_build_object) is unverified end-to-end. Smoke is the proof.
+3. No unit tests for the trigger SQL itself — only Go-side covered. Integration coverage lives in smoke.
+
+## Outstanding before B4 starts
 
 B1 (closed):
-- [x] B1 implementation + tests committed (`6cf4e36` + `62b7552`)
+- [x] Implementation + tests committed (`6cf4e36` + `62b7552`)
 - [x] Hosted Supabase deploy + docker smoke (2026-05-25)
 
 B2 (closed):
-- [x] Spec landed (2026-05-26, `docs/phase5-b2-spec.md`)
-- [x] Implementation committed (`ca1226c` — feat(chat): phase 5 B2 — outbox + worker drain)
-- [x] Docker smoke against hosted Supabase (2026-05-26, both event types drain in 2s; deleted_at populated; SIGTERM clean; /healthz live)
-- [x] Unit tests landed (2026-05-26 via trace — 30 new tests across 3 files; see "B2 unit tests landed" block above)
-- [ ] Test commit (suggested header: `test(chat): phase 5 B2 unit tests for outbox drain + supabase REST client`)
+- [x] Spec landed (`docs/phase5-b2-spec.md`)
+- [x] Implementation committed (`ee226de`)
+- [x] Docker smoke against hosted Supabase (both event types drain in 2s; deleted_at populated; SIGTERM clean; /healthz live)
+- [x] Unit tests committed (`d6928ec` — 30 tests across 3 files)
 
-When the test commit lands → spawn quill for B3 (webhook + pg_net + HMAC + Vault per design §K-B3).
+B3 (current):
+- [x] Spec landed (`docs/phase5-b3-spec.md`, 2026-05-26)
+- [x] Implementation: build clean, vet clean, 7/7 packages green (incl. new `cmd/supabase-setup`)
+- [x] Forge wrote unit tests this pass (16 webhook + 7 supabase + 1 setup = 24 new tests)
+- [x] Parent fix #1: HMAC byte-stability (`json_build_object` → `jsonb_build_object` in trigger SQL)
+- [x] Parent fix #2: Vault migration permission (direct `INSERT INTO vault.secrets` → `vault.create_secret()` helper)
+- [x] 2 B3 Supabase migrations applied to hosted project (`zhuqlquisogwhnlpnrwx`)
+- [x] `cmd/supabase-setup` against hosted Vault — uses `vault.update_secret` helper path
+- [x] Smoke Option B (Go-side HMAC verify, 4/4 cases pass)
+- [x] Smoke Option A (full tunnel via cloudflared, real Supabase trigger → 200 end-to-end)
+- [ ] B3 commit (suggested header: `feat(chat): phase 5 B3 — webhook + pg_net + HMAC + Vault`)
+
+When B3 is verified + committed → spawn quill for B4 (storage bucket + RLS + presign endpoint per design §K-B4).

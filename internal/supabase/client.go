@@ -118,6 +118,105 @@ func (c *Client) SoftDeleteChatUser(ctx context.Context, userID uuid.UUID) error
 	return nil
 }
 
+// IsPresent reports whether a user has an active (non-stale) presence row for
+// the given conversation. A row is "active" if joined_at >= now() - 5 minutes.
+// Returns false (not present) on any error — fail-open for push delivery.
+//
+// URL pattern:
+//
+//	GET /rest/v1/chat_presence?user_id=eq.<uid>&conversation_id=eq.<cid>
+//	             &joined_at=gte.<5minago>&select=joined_at&limit=1
+func (c *Client) IsPresent(ctx context.Context, conversationID, userID uuid.UUID) (bool, error) {
+	threshold := time.Now().UTC().Add(-5 * time.Minute).Format(time.RFC3339)
+	u := fmt.Sprintf(
+		"%s/rest/v1/chat_presence?user_id=eq.%s&conversation_id=eq.%s&joined_at=gte.%s&select=joined_at&limit=1",
+		c.baseURL,
+		userID.String(),
+		conversationID.String(),
+		threshold,
+	)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return false, fmt.Errorf("supabase is_present request: %w", err)
+	}
+	req.Header.Set("apikey", c.serviceRoleKey)
+	req.Header.Set("Authorization", "Bearer "+c.serviceRoleKey)
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return false, fmt.Errorf("supabase is_present: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return false, fmt.Errorf("supabase is_present read body: %w", err)
+	}
+
+	if resp.StatusCode >= 400 {
+		return false, fmt.Errorf("supabase is_present: status %d", resp.StatusCode)
+	}
+
+	// PostgREST returns a JSON array. Presence = non-empty array.
+	var rows []json.RawMessage
+	if err := json.Unmarshal(body, &rows); err != nil {
+		return false, fmt.Errorf("supabase is_present decode: %w", err)
+	}
+	return len(rows) > 0, nil
+}
+
+// GetConversationParticipants returns all user_ids for a given conversation.
+// For v1 DM / coach_dm conversations the slice always has length 2.
+// Retained as a utility method (not used in the B3 webhook path directly —
+// the trigger resolves the recipient in SQL — but useful for tests and future paths).
+//
+// URL pattern:
+//
+//	GET /rest/v1/chat_participants?conversation_id=eq.<cid>&select=user_id
+func (c *Client) GetConversationParticipants(ctx context.Context, conversationID uuid.UUID) ([]uuid.UUID, error) {
+	u := fmt.Sprintf(
+		"%s/rest/v1/chat_participants?conversation_id=eq.%s&select=user_id",
+		c.baseURL,
+		conversationID.String(),
+	)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, fmt.Errorf("supabase get_participants request: %w", err)
+	}
+	req.Header.Set("apikey", c.serviceRoleKey)
+	req.Header.Set("Authorization", "Bearer "+c.serviceRoleKey)
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("supabase get_participants: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("supabase get_participants read body: %w", err)
+	}
+
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("supabase get_participants: status %d", resp.StatusCode)
+	}
+
+	var rows []struct {
+		UserID uuid.UUID `json:"user_id"`
+	}
+	if err := json.Unmarshal(body, &rows); err != nil {
+		return nil, fmt.Errorf("supabase get_participants decode: %w", err)
+	}
+
+	out := make([]uuid.UUID, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.UserID)
+	}
+	return out, nil
+}
+
 func (c *Client) Ping(ctx context.Context) error {
 	if c.baseURL == "" {
 		return nil

@@ -39,6 +39,9 @@ type Config struct {
 		AnonKey        string
 		JWTSecret      string
 		JWTTokenTTL    time.Duration // default 1h; env SUPABASE_JWT_TOKEN_TTL
+		WebhookSecret  string        // SUPABASE_WEBHOOK_SECRET — required; HMAC key
+		WebhookURL     string        // SUPABASE_WEBHOOK_URL    — required; URL for cmd/supabase-setup
+		DBUrl          string        // SUPABASE_DB_URL         — required; direct PG wire URL
 	}
 	BlobStore string
 	S3        struct {
@@ -136,6 +139,21 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("invalid SUPABASE_JWT_TOKEN_TTL: %w", err)
 	}
 	cfg.Supabase.JWTTokenTTL = supabaseJWTTTL
+
+	cfg.Supabase.WebhookSecret = getEnv("SUPABASE_WEBHOOK_SECRET", "")
+	if cfg.Supabase.WebhookSecret == "" {
+		return nil, fmt.Errorf("SUPABASE_WEBHOOK_SECRET is required")
+	}
+
+	cfg.Supabase.WebhookURL = getEnv("SUPABASE_WEBHOOK_URL", "")
+	if cfg.Supabase.WebhookURL == "" {
+		return nil, fmt.Errorf("SUPABASE_WEBHOOK_URL is required")
+	}
+
+	cfg.Supabase.DBUrl = getEnv("SUPABASE_DB_URL", "")
+	if cfg.Supabase.DBUrl == "" {
+		return nil, fmt.Errorf("SUPABASE_DB_URL is required")
+	}
 
 	cfg.BlobStore = getEnv("BLOB_STORE", "supabase")
 	cfg.S3.Region = getEnv("S3_REGION", "us-east-1")

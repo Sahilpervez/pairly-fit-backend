@@ -11,16 +11,38 @@ import (
 	"github.com/pairly/fit-backend/internal/push"
 )
 
+// PresenceChecker is the consumer-local interface for the Supabase presence check.
+// Satisfied structurally by *supabase.Client without importing that package here.
+type PresenceChecker interface {
+	IsPresent(ctx context.Context, conversationID, userID uuid.UUID) (bool, error)
+}
+
 // Service handles notification business logic.
 type Service struct {
-	repo   Repository
-	pusher push.Pusher
-	log    *slog.Logger
+	repo     Repository
+	pusher   push.Pusher
+	presence PresenceChecker // Supabase chat_presence check
+	idCache  *MessageIDCache // in-memory idempotency LRU
+	log      *slog.Logger
 }
 
 // NewService creates a new notification Service.
-func NewService(repo Repository, pusher push.Pusher, log *slog.Logger) *Service {
-	return &Service{repo: repo, pusher: pusher, log: log}
+// presence: must be a *supabase.Client (or a test fake) — consumer-local interface pattern.
+// idCache: pass NewMessageIDCache(2048) from cmd/api/main.go.
+func NewService(
+	repo Repository,
+	pusher push.Pusher,
+	presence PresenceChecker,
+	idCache *MessageIDCache,
+	log *slog.Logger,
+) *Service {
+	return &Service{
+		repo:     repo,
+		pusher:   pusher,
+		presence: presence,
+		idCache:  idCache,
+		log:      log,
+	}
 }
 
 // Compile-time check: Service satisfies push.Pusher (same method set as upgrade.NotificationService).
@@ -121,6 +143,108 @@ func (s *Service) SendToTokens(_ context.Context, tokens []string, payload push.
 		}
 	}()
 	return nil
+}
+
+// HandleNewMessageWebhook orchestrates the FCM decision tree per design §E.6.
+// Called by the webhook handler AFTER HMAC validation succeeds.
+//
+// Returns nil on all "skip push" branches (idempotent / presence / no tokens).
+// Returns error only on unexpected failures (repo down, etc.) — the handler
+// translates these to HTTP 500 so Supabase sees a failure (though with no retry
+// in v1, the net effect is a lost push).
+func (s *Service) HandleNewMessageWebhook(ctx context.Context, payload SupabaseMessageWebhookPayload) error {
+	// Step 1: idempotency — if message already processed, return 200 silently.
+	if s.idCache.Contains(payload.MessageID) {
+		s.log.Debug("webhook idempotency cache hit", "message_id", payload.MessageID)
+		return nil
+	}
+
+	// Step 2: presence check — if recipient is actively viewing this conversation, skip push.
+	present, err := s.presence.IsPresent(ctx, payload.ConversationID, payload.RecipientID)
+	if err != nil {
+		// Presence check failure is non-fatal — fail open (send push anyway).
+		s.log.Warn("presence check failed, proceeding to push",
+			"conversation_id", payload.ConversationID,
+			"recipient_id", payload.RecipientID,
+			"error", err,
+		)
+	} else if present {
+		s.log.Debug("recipient present, skipping FCM", "recipient_id", payload.RecipientID)
+		s.idCache.Add(payload.MessageID)
+		return nil
+	}
+
+	// Step 3: last_seen_at backup — if app is open (seen within 90s), skip push.
+	lastSeen, err := s.repo.GetLastSeenAt(ctx, payload.RecipientID)
+	if err != nil {
+		s.log.Warn("get last_seen_at failed, proceeding to push",
+			"recipient_id", payload.RecipientID,
+			"error", err,
+		)
+	} else if !lastSeen.IsZero() && time.Since(lastSeen) < 90*time.Second {
+		s.log.Debug("recipient recently active, skipping FCM",
+			"recipient_id", payload.RecipientID,
+			"last_seen_at", lastSeen,
+		)
+		s.idCache.Add(payload.MessageID)
+		return nil
+	}
+
+	// Step 4: persist in-app notification feed row before device-token check.
+	notif := &Notification{
+		ID:      uuid.New(),
+		UserID:  payload.RecipientID,
+		Kind:    "chat_message",
+		Payload: notificationPayloadBytes(payload),
+	}
+	if err := s.repo.Create(ctx, notif); err != nil {
+		// Non-fatal: push can still be delivered even if the feed row fails.
+		s.log.Warn("create notification feed row failed", "error", err)
+	}
+
+	// Step 5: token check — v1 mute is "no tokens = no push".
+	tokens, err := s.repo.TokensForUser(ctx, payload.RecipientID)
+	if err != nil {
+		return fmt.Errorf("get tokens for recipient: %w", err)
+	}
+	if len(tokens) == 0 {
+		s.log.Debug("recipient has no device tokens, skipping FCM", "recipient_id", payload.RecipientID)
+		s.idCache.Add(payload.MessageID)
+		return nil
+	}
+
+	// Step 6: dispatch FCM (fire-and-forget goroutine via SendToTokens).
+	deeplink := fmt.Sprintf("pairly://chat/%s?message_id=%s",
+		payload.ConversationID, payload.MessageID)
+	_ = s.SendToTokens(ctx, tokens, push.PushPayload{
+		Title: "New message",
+		Body:  "You have a new message",
+		Data: map[string]string{
+			"deeplink":        deeplink,
+			"conversation_id": payload.ConversationID.String(),
+			"message_id":      payload.MessageID.String(),
+			"kind":            payload.Kind,
+		},
+	})
+
+	// Mark as processed AFTER dispatch attempt to reduce duplicate-push window.
+	s.idCache.Add(payload.MessageID)
+	return nil
+}
+
+// notificationPayloadBytes marshals the webhook payload into a JSON blob
+// suitable for the notifications.payload column.
+func notificationPayloadBytes(p SupabaseMessageWebhookPayload) json.RawMessage {
+	b, err := json.Marshal(map[string]string{
+		"conversation_id": p.ConversationID.String(),
+		"message_id":      p.MessageID.String(),
+		"sender_id":       p.SenderID.String(),
+		"kind":            p.Kind,
+	})
+	if err != nil {
+		return json.RawMessage(`{}`)
+	}
+	return b
 }
 
 // Notify creates an in-app notification row and attempts a best-effort push.

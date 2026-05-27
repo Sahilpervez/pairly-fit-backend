@@ -245,3 +245,104 @@ func TestClient_SoftDeleteChatUser_5xxError(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "502", "error must include 502 status code")
 }
+
+// --- IsPresent ---------------------------------------------------------------
+
+// TestIsPresent_True verifies that a non-empty array response returns true.
+func TestIsPresent_True(t *testing.T) {
+	server, _, _ := newMockSupabase(t, http.StatusOK, `[{"joined_at":"2026-05-26T12:00:00Z"}]`)
+	c := New(server.URL, "service-role-key")
+
+	present, err := c.IsPresent(context.Background(), uuid.New(), uuid.New())
+	require.NoError(t, err)
+	assert.True(t, present, "non-empty array must return true")
+}
+
+// TestIsPresent_False verifies that an empty array response returns false.
+func TestIsPresent_False(t *testing.T) {
+	server, _, _ := newMockSupabase(t, http.StatusOK, `[]`)
+	c := New(server.URL, "service-role-key")
+
+	present, err := c.IsPresent(context.Background(), uuid.New(), uuid.New())
+	require.NoError(t, err)
+	assert.False(t, present, "empty array must return false")
+}
+
+// TestIsPresent_ServerError verifies that a 500 response returns an error.
+func TestIsPresent_ServerError(t *testing.T) {
+	server, _, _ := newMockSupabase(t, http.StatusInternalServerError, "")
+	c := New(server.URL, "service-role-key")
+
+	present, err := c.IsPresent(context.Background(), uuid.New(), uuid.New())
+	require.Error(t, err)
+	assert.False(t, present)
+	assert.Contains(t, err.Error(), "500")
+}
+
+// TestIsPresent_Headers verifies that the required auth headers are sent.
+func TestIsPresent_Headers(t *testing.T) {
+	server, captured, mu := newMockSupabase(t, http.StatusOK, `[]`)
+	const key = "service-role-key-XYZ"
+	c := New(server.URL, key)
+
+	_, err := c.IsPresent(context.Background(), uuid.New(), uuid.New())
+	require.NoError(t, err)
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	assert.Equal(t, key, captured.header.Get("apikey"), "apikey header must equal service-role key")
+	assert.Equal(t, "Bearer "+key, captured.header.Get("Authorization"))
+	assert.Equal(t, "application/json", captured.header.Get("Accept"))
+}
+
+// TestIsPresent_URLParams verifies that the URL contains the required query params.
+func TestIsPresent_URLParams(t *testing.T) {
+	server, captured, mu := newMockSupabase(t, http.StatusOK, `[]`)
+	c := New(server.URL, "key")
+
+	convID := uuid.New()
+	userID := uuid.New()
+	_, err := c.IsPresent(context.Background(), convID, userID)
+	require.NoError(t, err)
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	assert.Contains(t, captured.query, "user_id=eq."+userID.String(), "query must include user_id=eq.<uid>")
+	assert.Contains(t, captured.query, "conversation_id=eq."+convID.String(), "query must include conversation_id=eq.<cid>")
+	assert.Contains(t, captured.query, "joined_at=gte.", "query must include joined_at=gte.")
+}
+
+// --- GetConversationParticipants ---------------------------------------------
+
+// TestGetConversationParticipants_TwoRows verifies two rows are returned correctly.
+func TestGetConversationParticipants_TwoRows(t *testing.T) {
+	idA := uuid.New()
+	idB := uuid.New()
+	respBody, err := json.Marshal([]map[string]string{
+		{"user_id": idA.String()},
+		{"user_id": idB.String()},
+	})
+	require.NoError(t, err)
+
+	server, _, _ := newMockSupabase(t, http.StatusOK, string(respBody))
+	c := New(server.URL, "key")
+
+	participants, err := c.GetConversationParticipants(context.Background(), uuid.New())
+	require.NoError(t, err)
+	require.Len(t, participants, 2)
+	assert.Contains(t, participants, idA)
+	assert.Contains(t, participants, idB)
+}
+
+// TestGetConversationParticipants_Empty verifies an empty response returns zero-length slice.
+func TestGetConversationParticipants_Empty(t *testing.T) {
+	server, _, _ := newMockSupabase(t, http.StatusOK, `[]`)
+	c := New(server.URL, "key")
+
+	participants, err := c.GetConversationParticipants(context.Background(), uuid.New())
+	require.NoError(t, err)
+	assert.Len(t, participants, 0, "empty response must return zero-length slice")
+	assert.NotNil(t, participants, "must not be nil")
+}

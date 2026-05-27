@@ -23,6 +23,10 @@ type Repository interface {
 	UpsertToken(ctx context.Context, t *PushToken) error
 	DeleteToken(ctx context.Context, userID, tokenID uuid.UUID) (int64, error)
 	TokensForUser(ctx context.Context, userID uuid.UUID) ([]string, error)
+	// GetLastSeenAt returns the last_seen_at timestamp for a user.
+	// Returns (zero time, nil) if the user exists but has never been seen.
+	// Returns (zero time, ErrNotFound) if the user does not exist.
+	GetLastSeenAt(ctx context.Context, userID uuid.UUID) (time.Time, error)
 }
 
 // PGRepository is the PostgreSQL implementation of Repository using GORM.
@@ -120,4 +124,23 @@ func (r *PGRepository) TokensForUser(ctx context.Context, userID uuid.UUID) ([]s
 		return nil, fmt.Errorf("getting tokens for user: %w", err)
 	}
 	return tokens, nil
+}
+
+// GetLastSeenAt returns the last_seen_at timestamp for a user from the users table.
+// Returns (zero time, nil) if the user exists but last_seen_at is NULL.
+// Returns (zero time, ErrNotFound) if the user does not exist.
+func (r *PGRepository) GetLastSeenAt(ctx context.Context, userID uuid.UUID) (time.Time, error) {
+	var lastSeen *time.Time
+	err := r.db.WithContext(ctx).
+		Table("users").
+		Select("last_seen_at").
+		Where("id = ?", userID).
+		Scan(&lastSeen).Error
+	if err != nil {
+		return time.Time{}, fmt.Errorf("get last_seen_at: %w", err)
+	}
+	if lastSeen == nil {
+		return time.Time{}, nil
+	}
+	return *lastSeen, nil
 }
