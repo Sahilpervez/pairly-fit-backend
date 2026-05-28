@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/pairly/fit-backend/internal/outbox"
@@ -345,4 +346,69 @@ func TestGetConversationParticipants_Empty(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, participants, 0, "empty response must return zero-length slice")
 	assert.NotNil(t, participants, "must not be nil")
+}
+
+// --- CreatePresignedUploadURL ------------------------------------------------
+
+// TestCreatePresignedUploadURL_HappyPath verifies the full request shape and
+// response unmarshal: POST method, correct URL path, expiresIn query param,
+// service-role headers, and full URL construction.
+func TestCreatePresignedUploadURL_HappyPath(t *testing.T) {
+	const key = "service-role-key-XYZ"
+	const bucket = "chat-attachments"
+	const objectKey = "chat/018f5e6c/018f5e6c.jpg"
+	// Supabase returns a relative URL; the client must prepend baseURL.
+	relativeURL := "/storage/v1/object/upload/sign/" + bucket + "/" + objectKey + "?token=abc"
+	respBody := `{"url":"` + relativeURL + `","token":"abc"}`
+
+	server, captured, mu := newMockSupabase(t, http.StatusOK, respBody)
+	c := New(server.URL, key)
+
+	uploadURL, token, err := c.CreatePresignedUploadURL(context.Background(), bucket, objectKey, time.Hour)
+	require.NoError(t, err)
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	// Verify request shape.
+	assert.Equal(t, http.MethodPost, captured.method, "must POST (not GET)")
+	assert.Contains(t, captured.path, "/storage/v1/object/upload/sign/"+bucket+"/",
+		"path must contain storage presign prefix")
+	assert.Contains(t, captured.query, "expiresIn=3600",
+		"query must contain expiresIn=3600 for 1h TTL")
+
+	// Service-role headers.
+	assert.Equal(t, key, captured.header.Get("apikey"), "apikey header must equal service-role key")
+	assert.Equal(t, "Bearer "+key, captured.header.Get("Authorization"))
+	assert.Equal(t, "application/json", captured.header.Get("Content-Type"))
+
+	// Returned values.
+	assert.Equal(t, server.URL+relativeURL, uploadURL, "uploadURL must be absolute (baseURL + relative)")
+	assert.Equal(t, "abc", token, "token must match response token field")
+}
+
+// TestCreatePresignedUploadURL_ServerError verifies that a 500 from Supabase
+// returns an error and does not panic.
+func TestCreatePresignedUploadURL_ServerError(t *testing.T) {
+	server, _, _ := newMockSupabase(t, http.StatusInternalServerError, `{"error":"internal"}`)
+	c := New(server.URL, "key")
+
+	uploadURL, token, err := c.CreatePresignedUploadURL(context.Background(), "chat-attachments", "chat/x.jpg", time.Hour)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "500", "error must include 500 status code")
+	assert.Empty(t, uploadURL)
+	assert.Empty(t, token)
+}
+
+// TestCreatePresignedUploadURL_InvalidJSON verifies that a 200 response with
+// non-JSON body returns a JSON decode error.
+func TestCreatePresignedUploadURL_InvalidJSON(t *testing.T) {
+	server, _, _ := newMockSupabase(t, http.StatusOK, "not json")
+	c := New(server.URL, "key")
+
+	uploadURL, token, err := c.CreatePresignedUploadURL(context.Background(), "chat-attachments", "chat/x.jpg", time.Hour)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "decode", "error must mention decode failure")
+	assert.Empty(t, uploadURL)
+	assert.Empty(t, token)
 }

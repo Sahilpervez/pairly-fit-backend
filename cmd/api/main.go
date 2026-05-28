@@ -36,8 +36,9 @@ import (
 	"github.com/pairly/fit-backend/internal/admin"
 	"github.com/pairly/fit-backend/internal/auth"
 	"github.com/pairly/fit-backend/internal/booking"
-	"github.com/pairly/fit-backend/internal/email"
 	"github.com/pairly/fit-backend/internal/chat"
+	"github.com/pairly/fit-backend/internal/chatadmin"
+	"github.com/pairly/fit-backend/internal/email"
 	"github.com/pairly/fit-backend/internal/outbox"
 	"github.com/pairly/fit-backend/internal/coach"
 	"github.com/pairly/fit-backend/internal/config"
@@ -182,6 +183,7 @@ func main() {
 		discoveryUsers, matchNotifier, cfg,
 	)
 	chatSvc := chat.NewService(chatRepo, notifSvc, blob, slogger)
+	chatadminSvc := chatadmin.NewService(supabaseClient, slogger)
 	bookingSvc := booking.NewService(bookingRepo, notifSvc, slogger)
 	nutritionistSvc := nutritionist.NewService(nutritionistRepo, nutritionistUsers, bookingRepo, slogger)
 	upgradeSvc := upgrade.NewService(upgradeRepo, upgradeUsers, upgradeCoach, upgradeNut, cfg, notifSvc, slogger)
@@ -199,6 +201,7 @@ func main() {
 	moderationH := moderation.NewHandler(moderationSvc)
 	notificationH := notification.NewHandler(notifSvc, []byte(cfg.Supabase.WebhookSecret))
 	chatH := chat.NewHandler(chatSvc)
+	chatadminH := chatadmin.NewHandler(chatadminSvc)
 	subscriptionH := subscription.NewHandler(subscriptionSvc)
 	bookingH := booking.NewHandler(bookingSvc)
 	nutritionistH := nutritionist.NewHandler(nutritionistSvc)
@@ -212,7 +215,7 @@ func main() {
 	})
 
 	srv.RegisterV1Routes(func(rg *gin.RouterGroup) {
-		wireRoutes(rg, jwt, authH, userH, discoveryH, matchH, eventH, qrH, upgradeH, coachH, moderationH, notificationH, chatH, subscriptionH, bookingH, nutritionistH, adminH)
+		wireRoutes(rg, jwt, authH, userH, discoveryH, matchH, eventH, qrH, upgradeH, coachH, moderationH, notificationH, chatH, chatadminH, subscriptionH, bookingH, nutritionistH, adminH)
 	})
 
 	quit := make(chan os.Signal, 1)
@@ -253,6 +256,7 @@ func wireRoutes(
 	moderationH *moderation.Handler,
 	notificationH *notification.Handler,
 	chatH *chat.Handler,
+	chatadminH *chatadmin.Handler,
 	subscriptionH *subscription.Handler,
 	bookingH *booking.Handler,
 	nutritionistH *nutritionist.Handler,
@@ -283,6 +287,7 @@ func wireRoutes(
 	moderationH.Register(authed)
 	notificationH.Register(authed)
 	chatH.Register(authed)
+	chatadminH.Register(authed)
 	subscriptionH.Register(authed)
 	bookingH.Register(authed)
 	nutritionistH.Register(authed)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -215,6 +216,85 @@ func (c *Client) GetConversationParticipants(ctx context.Context, conversationID
 		out = append(out, r.UserID)
 	}
 	return out, nil
+}
+
+// CreatePresignedUploadURL obtains a presigned upload URL from Supabase Storage
+// using the service-role key. The mobile client PUTs bytes directly to the
+// returned uploadURL.
+//
+// API endpoint (POST, not GET — see internal/storage/supabase.go for the
+// separate avatar-path implementation which uses GET; that discrepancy is a
+// known latent issue in the avatar path, out of scope for B4):
+//
+//	POST <baseURL>/storage/v1/object/upload/sign/<bucket>/<key>?expiresIn=<seconds>
+//	Headers: apikey: <service_role>, Authorization: Bearer <service_role>
+//	Body: {} (empty JSON object)
+//	Response: { "url": "/object/upload/sign/<bucket>/<key>?token=<jwt>",
+//	            "token": "<jwt>" }
+//
+// IMPORTANT: The current Supabase Storage API returns `url` *relative to*
+// `/storage/v1`, NOT absolute from the project root. We defensively prepend
+// `/storage/v1` if it's missing so the returned uploadURL is always the full
+// absolute URL the caller can PUT to without further surgery.
+// (Verified via B4 smoke 2026-05-27: PUT to the raw response URL returned
+// 404 'requested path is invalid'; PUT to the /storage/v1-prefixed form
+// returned 200 with the uploaded Key.)
+//
+// The token is the raw JWT embedded in the URL; callers may discard it.
+//
+// CreateSignedDownloadURL is deferred — mobile downloads directly via its
+// Supabase JWT; Go is not in the download path for v1. See
+// docs/supabase-chat-deferred-features.md for context.
+func (c *Client) CreatePresignedUploadURL(
+	ctx context.Context,
+	bucket, key string,
+	ttl time.Duration,
+) (uploadURL, token string, err error) {
+	seconds := int(ttl.Seconds())
+	u := fmt.Sprintf(
+		"%s/storage/v1/object/upload/sign/%s/%s?expiresIn=%d",
+		c.baseURL, bucket, key, seconds,
+	)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, strings.NewReader("{}"))
+	if err != nil {
+		return "", "", fmt.Errorf("supabase presign upload request: %w", err)
+	}
+	req.Header.Set("apikey", c.serviceRoleKey)
+	req.Header.Set("Authorization", "Bearer "+c.serviceRoleKey)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", "", fmt.Errorf("supabase presign upload: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", "", fmt.Errorf("supabase presign upload read body: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", "", fmt.Errorf("supabase presign upload: status %d: %s", resp.StatusCode, string(body))
+	}
+
+	var result struct {
+		URL   string `json:"url"`
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(body, &result); err != nil {
+		return "", "", fmt.Errorf("supabase presign upload decode: %w", err)
+	}
+
+	// The response `url` field is relative to /storage/v1, not to project root.
+	// Defensively prepend /storage/v1 if missing so the returned uploadURL is
+	// always a complete absolute URL (see the long comment on this function).
+	relativePath := result.URL
+	if !strings.HasPrefix(relativePath, "/storage/v1") {
+		relativePath = "/storage/v1" + relativePath
+	}
+	fullURL := c.baseURL + relativePath
+
+	return fullURL, result.Token, nil
 }
 
 func (c *Client) Ping(ctx context.Context) error {

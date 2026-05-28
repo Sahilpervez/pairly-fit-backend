@@ -16,7 +16,7 @@
 | **B1 — Foundation** | ✅ DONE (uncommitted) | quill → forge (clipped) → claude (took over) | see below |
 | B2 — Outbox + cmd/worker | ✅ IMPL DONE (uncommitted) | quill → forge (clipped 2×) → claude (took over) | spec at docs/phase5-b2-spec.md; see B2 block below |
 | B3 — Webhook (pg_net + HMAC + Vault) | ✅ IMPL DONE (uncommitted) | quill → forge (no truncation!) → claude (linter cleanups + HMAC bug fix) | spec at docs/phase5-b3-spec.md; see B3 block below |
-| B4 — Storage (bucket, RLS, presign) | ⏳ pending | quill → forge | depends on B1, B2 |
+| B4 — Storage (bucket, RLS, presign) | ✅ IMPL DONE (uncommitted) | quill → forge (no truncation) → claude (linter cleanup) | spec at docs/phase5-b4-spec.md; see B4 block below |
 | B5 — Match → conversation provisioning (dm) | ⏳ pending | quill → forge | depends on B1, B2, B3 |
 | B6 — Booking → conversation provisioning (coach_dm) | ⏳ pending | quill → forge | depends on B5 |
 | B7 — Presence (chat_presence FCM filter) | ⏳ pending | quill → forge | depends on B3, B5 |
@@ -269,7 +269,88 @@ Quill explicitly flagged a spec inconsistency: §2 SQL skeleton used `json_build
 2. The HMAC fix (jsonb_build_object) is unverified end-to-end. Smoke is the proof.
 3. No unit tests for the trigger SQL itself — only Go-side covered. Integration coverage lives in smoke.
 
-## Outstanding before B4 starts
+## B4 — what landed (2026-05-27, Forge clean + parent linter cleanup)
+
+### Files created
+- `supabase/migrations/20260527000001_chat_attachments_bucket.sql` + `_down.sql` — `chat-attachments` private bucket (10MB cap, image/jpeg|png|webp|gif allowlist, idempotent via `ON CONFLICT (id) DO NOTHING`) + 4 RLS policies on `storage.objects` scoped to `bucket_id='chat-attachments'`: SELECT (`split_part(name,'/',2)::uuid` + `chat_is_participant`), INSERT (same predicate), UPDATE (deny), DELETE (sender-only subquery into `messages`). Key format: `chat/<conv_id>/<message_id>.<ext>`.
+- `internal/chatadmin/{model,dto,repository,service,handler}.go` — 5-file domain:
+  - `model.go` — consumer-local `SupabaseClient` interface (`GetConversationParticipants`, `CreatePresignedUploadURL`).
+  - `dto.go` — `PresignAttachmentUploadRequest` (with `validate:"required" + oneof=..."`) and `PresignAttachmentUploadResponse`.
+  - `repository.go` — `isParticipant` helper (now `slices.Contains`-based).
+  - `service.go` — `PresignAttachmentUpload(ctx, userID, convID, contentType)` 5-step: GetConversationParticipants → check membership (ErrForbidden if not) → generate message_id → derive ext → build key `chat/<conv>/<msg>.<ext>` → `CreatePresignedUploadURL` ttl=1h → return DTO.
+  - `handler.go` — `POST /api/v1/conversations/:id/attachments/presign` mounted on authed group; `writeChatAdminError` translates `ErrForbidden`→403, `ErrInvalidContentType`→422.
+- `internal/chatadmin/service_test.go` (6 tests) + `handler_test.go` (7 tests) — 13 new chatadmin tests.
+
+### Files modified
+- `internal/supabase/client.go` — added `CreatePresignedUploadURL(ctx, bucket, key, ttl)` POSTing to `/storage/v1/object/upload/sign/<bucket>/<key>?expiresIn=<seconds>` with service-role auth; returns fully-constructed URL only (raw token NOT exposed per OQ-5).
+- `internal/supabase/client_test.go` — extended with 3 httptest-driven tests for the new method (URL, method=POST, expiresIn=3600 query, headers).
+- `cmd/api/main.go` — constructs `chatadmin.NewService(supabaseClient, slogger)` + `chatadminH.Register(authed)` alongside the existing `chatH.Register(authed)`. Both packages compile and serve in parallel (B8 will remove `internal/chat/`).
+
+### Quill's 3 caught discrepancies — all addressed
+- **Storage key format**: spec used `split_part(name,'/',2)::uuid` (NOT `storage.foldername(name)[N]` — that would extract wrong segment given the `chat/` prefix). Migration uses `split_part` ✓.
+- **`expiresIn=3600`** (1h) authoritative — not `600` from a stale sequence diagram. Migration + Go use 3600 ✓.
+- **Avatar `GET`-vs-`POST` bug** in `internal/storage/supabase.go` left untouched (out of B4 scope, TODO).
+
+### Forge spec deviations (called out + accepted)
+- **DTO tag split**: `binding:"required"` separated from `validate:"oneof=..."` so gin returns 400 for missing field and 422 for wrong content_type — matches acceptance criteria (422 on invalid content_type).
+- **Compile-time interface check dropped** for `var _ chatadmin.SupabaseClient = (*supabase.Client)(nil)` — would create import cycle. Documented inline.
+- **HandlerNoJWT test**: returns 500 in unit-test scaffold (no real auth middleware); in production the auth middleware would return 401 before the handler ever runs. Acceptable as a unit-level proxy; trace can harden later.
+
+### Parent linter cleanup
+- `internal/chatadmin/repository.go`: `for...range` participant check → `slices.Contains` (Go 1.22+ idiom, stdlib `slices` package).
+
+### Verification
+- `go build ./...` → clean.
+- `go vet ./...` → clean.
+- `go test ./internal/chatadmin/... ./internal/supabase/... ./internal/notification/... ./internal/auth/... ./internal/user/... ./internal/admin/... ./internal/outbox/... -race -count=1` → 7/7 packages PASS. New tests: chatadmin 13 + supabase +3 (extending B3's 17 → 20).
+- NOT yet verified: hosted Supabase migration (`supabase db push --linked`), end-to-end smoke (presign → PUT bytes → RLS-denied SELECT).
+
+### Known gaps to flag for trace / smoke
+1. The B4 migration uses `split_part(name,'/',2)` — verify against hosted Supabase's `storage.objects.name` shape (the leading `chat/` segment must produce array index 2 as expected).
+2. DELETE policy uses a subquery to `messages.sender_id`. If the subquery has performance issues in production, fall back to `USING (false)` per spec §2.1.
+3. `chatadmin.Handler` test for "no JWT" returns 500 in unit-test (no middleware); real-world is 401 (middleware short-circuits). Document this nuance for any future test refactor.
+
+### B4 smoke (2026-05-27, end-to-end against hosted Supabase)
+**Migration:**
+- `supabase db push --linked` applied `20260527000001_chat_attachments_bucket.sql` cleanly.
+- Verified bucket `chat-attachments` exists with `public=false`, `file_size_limit=10485760`, `allowed_mime_types=[image/jpeg, image/png, image/webp, image/gif]`.
+
+**Presign endpoint (5 cases via curl with App JWT):**
+- Alice (participant) + `content_type=image/jpeg` → **200** with `upload_url`, `attachment_key=chat/<conv>/<msg>.jpg`, `message_id`, `expires_in=3600`. ✅
+- Bob (non-participant) → **403** `{"error":{"code":"forbidden","message":"forbidden"}}`. ✅
+- Alice + `content_type=application/pdf` → **422** validation error. ✅
+- Alice + empty body → **400** `invalid request body`. ✅
+- Anonymous (no Authorization header) → **401**. ✅
+
+**Real bug caught by smoke: upload_url missing `/storage/v1` prefix.**
+- PUT to the AS-IS upload_url returned `HTTP 404 {"error":"requested path is invalid"}`.
+- PUT to the URL with `/storage/v1/` inserted returned **HTTP 200 + `{"Key":"chat-attachments/chat/<conv>/<msg>.jpg"}`**.
+- Root cause: Supabase Storage's POST `/storage/v1/object/upload/sign/...` response returns `url` field as `"/object/upload/sign/<bucket>/<key>?token=..."` — relative to `/storage/v1`, NOT absolute from root. `internal/supabase/client.go CreatePresignedUploadURL` concatenated `baseURL + url` directly, producing a URL missing the `/storage/v1` segment.
+- **Fix (parent, in-place)**: defensively prepend `/storage/v1` to `result.URL` when missing in `CreatePresignedUploadURL`. Doc comment updated to reflect the actual API behavior. Existing unit test still passes (test fixture used a `/storage/v1`-prefixed URL).
+- Post-fix smoke: re-presigned → re-PUT → **HTTP 200** with file landing in bucket (verified via `/storage/v1/object/list/chat-attachments` listing: name, size=285, mimetype=image/jpeg).
+
+**RLS predicate verified via service-role RPC:**
+- `chat_is_participant(conv, alice_id)` → **true** ✓
+- `chat_is_participant(conv, non_participant_id)` → **false** ✓
+- `split_part('chat/<conv>/<msg>.jpg', '/', 2)` correctly extracts `<conv>` ✓
+- So storage.objects RLS policies will deny non-participants correctly when called from a real user JWT.
+
+**RLS-denial via user JWT — UNABLE TO VERIFY in this smoke (separate blocker discovered):**
+- Tested via GET `/storage/v1/object/authenticated/chat-attachments/<key>` with both Alice's and Carol's Supabase JWT.
+- Both returned `HTTP 400 {"statusCode":"403","error":"Unauthorized","message":"signature verification failed"}`.
+- Investigation: hosted project's JWKS endpoint returns one **ES256 (EC P-256)** public key (kid `6a4cc4c2-f442-43ad-a9dd-1f559ccb9283`). Modern Supabase projects use JWKS-based verification for user JWTs; only `service_role` + `anon` remain on HS256.
+- Our `MintSupabaseToken` (B1) signs HS256 → Supabase Storage tries ES256 JWKS verification → signature fails before RLS even runs.
+- **This is the "Asymmetric JWT signing" deferred-ledger item — now elevated from "deferred indefinitely" to "blocking mobile chat access".** Updated `docs/supabase-chat-deferred-features.md` with the empirical finding and revised build sketch.
+- Workaround until asymmetric lands: smoke tests use service_role + RPC; mobile-driven Supabase access is unverifiable end-to-end.
+
+**Tear-down:**
+- Storage objects deleted (2 files cleaned via `DELETE /storage/v1/object/chat-attachments/<full-path>`).
+- Conversation row deleted (cascades to chat_participants).
+- chat_users smoke rows deleted via `display_name LIKE 'b4-%'`.
+- `docker-compose.override.yml` restored.
+- `docker compose down` clean.
+
+## Outstanding before B5 starts
 
 B1 (closed):
 - [x] Implementation + tests committed (`6cf4e36` + `62b7552`)
@@ -281,16 +362,24 @@ B2 (closed):
 - [x] Docker smoke against hosted Supabase (both event types drain in 2s; deleted_at populated; SIGTERM clean; /healthz live)
 - [x] Unit tests committed (`d6928ec` — 30 tests across 3 files)
 
-B3 (current):
-- [x] Spec landed (`docs/phase5-b3-spec.md`, 2026-05-26)
-- [x] Implementation: build clean, vet clean, 7/7 packages green (incl. new `cmd/supabase-setup`)
-- [x] Forge wrote unit tests this pass (16 webhook + 7 supabase + 1 setup = 24 new tests)
-- [x] Parent fix #1: HMAC byte-stability (`json_build_object` → `jsonb_build_object` in trigger SQL)
-- [x] Parent fix #2: Vault migration permission (direct `INSERT INTO vault.secrets` → `vault.create_secret()` helper)
-- [x] 2 B3 Supabase migrations applied to hosted project (`zhuqlquisogwhnlpnrwx`)
-- [x] `cmd/supabase-setup` against hosted Vault — uses `vault.update_secret` helper path
-- [x] Smoke Option B (Go-side HMAC verify, 4/4 cases pass)
-- [x] Smoke Option A (full tunnel via cloudflared, real Supabase trigger → 200 end-to-end)
-- [ ] B3 commit (suggested header: `feat(chat): phase 5 B3 — webhook + pg_net + HMAC + Vault`)
+B3 (closed):
+- [x] Spec + impl + Forge unit tests + 2 parent bug fixes + hosted Supabase deploy + Option B smoke + Option A smoke
+- [x] Committed: `dbf3396` — feat(chat): phase 5 B3 — webhook + pg_net + HMAC + Vault
 
-When B3 is verified + committed → spawn quill for B4 (storage bucket + RLS + presign endpoint per design §K-B4).
+B4 (current):
+- [x] Spec landed (`docs/phase5-b4-spec.md`, 2026-05-27)
+- [x] Implementation: build clean, vet clean, 7/7 packages green
+- [x] Forge wrote unit tests this pass (chatadmin 13 + supabase +3 = 16 new tests)
+- [x] Parent linter cleanup: `for...range` → `slices.Contains` in chatadmin/repository.go
+- [x] Migration applied to hosted Supabase (`supabase db push --linked` on `20260527000001_chat_attachments_bucket.sql`)
+- [x] Smoke: 5 endpoint cases pass (200/403/422/400/401)
+- [x] Parent fix (in-place during smoke): `/storage/v1` prefix bug in `CreatePresignedUploadURL` — PUT now succeeds and file lands in bucket
+- [x] RLS predicate verified via service-role RPC (`chat_is_participant` true/false correctly)
+- [x] **NEW BLOCKER discovered (separate from B4 code)**: project uses ES256 JWKS; HS256 user JWTs we mint fail signature verification. Logged + elevated in `docs/supabase-chat-deferred-features.md` → "Asymmetric JWT signing" entry.
+- [ ] B4 commit (suggested header: `feat(chat): phase 5 B4 — chat-attachments storage + presign endpoint`)
+
+When B4 is committed → decide priority:
+- **(a) Spawn quill for asymmetric-JWT (now-blocking)** before B5, OR
+- **(b) Spawn quill for B5 (match → DM provisioning)** and treat asymmetric as parallel track.
+
+Recommendation: **(a) first** — B5 lights up real mobile flows; without asymmetric, mobile gets sig-verify errors on every Supabase Realtime / Storage call.
