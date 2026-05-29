@@ -412,3 +412,134 @@ func TestCreatePresignedUploadURL_InvalidJSON(t *testing.T) {
 	assert.Empty(t, uploadURL)
 	assert.Empty(t, token)
 }
+
+// --- CreateConversationDM ----------------------------------------------------
+
+// TestCreateConversationDM_Success verifies the request shape: POST to
+// /rest/v1/rpc/provision_dm_conversation with correct headers and body keys,
+// server returns 204 → nil error.
+func TestCreateConversationDM_Success(t *testing.T) {
+	server, captured, mu := newMockSupabase(t, http.StatusNoContent, "")
+	const key = "service-role-key-XYZ"
+	c := New(server.URL, key)
+
+	payload := outbox.ConversationCreateDMPayload{
+		ConversationID: uuid.New(),
+		MatchID:        uuid.New(),
+		UserAID:        uuid.New(),
+		UserBID:        uuid.New(),
+	}
+	err := c.CreateConversationDM(context.Background(), payload)
+	require.NoError(t, err)
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	assert.Equal(t, http.MethodPost, captured.method, "must POST")
+	assert.Equal(t, "/rest/v1/rpc/provision_dm_conversation", captured.path,
+		"path must be /rest/v1/rpc/provision_dm_conversation")
+
+	assert.Equal(t, key, captured.header.Get("apikey"), "apikey header must equal service-role key")
+	assert.Equal(t, "Bearer "+key, captured.header.Get("Authorization"))
+	assert.Equal(t, "application/json", captured.header.Get("Content-Type"))
+
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(captured.body, &body))
+	assert.Equal(t, payload.ConversationID.String(), body["p_conv_id"])
+	assert.Equal(t, payload.MatchID.String(), body["p_match_id"])
+	assert.Equal(t, payload.UserAID.String(), body["p_user_a"])
+	assert.Equal(t, payload.UserBID.String(), body["p_user_b"])
+}
+
+// TestCreateConversationDM_ServerError verifies that a 500 from Supabase
+// returns an error.
+func TestCreateConversationDM_ServerError(t *testing.T) {
+	server, _, _ := newMockSupabase(t, http.StatusInternalServerError, "")
+	c := New(server.URL, "key")
+
+	err := c.CreateConversationDM(context.Background(), outbox.ConversationCreateDMPayload{
+		ConversationID: uuid.New(),
+		MatchID:        uuid.New(),
+		UserAID:        uuid.New(),
+		UserBID:        uuid.New(),
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "500", "error must include 500 status code")
+}
+
+// TestCreateConversationDM_FKViolation4xx verifies invariant #4 (self-healing
+// FK-ordering retry): when the provision RPC fails because a participant's
+// chat_users mirror row isn't present yet, PostgREST surfaces the FK violation
+// as a 4xx. The client MUST return an error so the outbox marks the row for
+// retry — backoff re-attempts after the pending user.upsert drains. Swallowing
+// this 4xx would silently drop the conversation. PostgREST reports an FK
+// violation (SQLSTATE 23503) as HTTP 400.
+func TestCreateConversationDM_FKViolation4xx(t *testing.T) {
+	const fkErrBody = `{"code":"23503","message":"insert or update on table \"chat_participants\" violates foreign key constraint \"chat_participants_user_id_fkey\""}`
+	server, _, _ := newMockSupabase(t, http.StatusBadRequest, fkErrBody)
+	c := New(server.URL, "key")
+
+	err := c.CreateConversationDM(context.Background(), outbox.ConversationCreateDMPayload{
+		ConversationID: uuid.New(),
+		MatchID:        uuid.New(),
+		UserAID:        uuid.New(),
+		UserBID:        uuid.New(),
+	})
+	require.Error(t, err, "FK violation 4xx must surface as an error (drives outbox retry)")
+	assert.Contains(t, err.Error(), "400", "error must include the 400 status code")
+}
+
+// --- ArchiveConversation -----------------------------------------------------
+
+// TestArchiveConversation_Success verifies the request shape: PATCH to
+// /rest/v1/conversations?id=eq.<uuid> with deleted_at in body, returns 204 → nil.
+func TestArchiveConversation_Success(t *testing.T) {
+	server, captured, mu := newMockSupabase(t, http.StatusNoContent, "")
+	const key = "service-role-key-XYZ"
+	c := New(server.URL, key)
+
+	convID := uuid.New()
+	err := c.ArchiveConversation(context.Background(), convID)
+	require.NoError(t, err)
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	assert.Equal(t, http.MethodPatch, captured.method, "must PATCH")
+	assert.Equal(t, "/rest/v1/conversations", captured.path,
+		"path must be /rest/v1/conversations")
+	assert.Contains(t, captured.query, "id=eq."+convID.String(),
+		"query must filter by conversation id; got %q", captured.query)
+
+	assert.Equal(t, key, captured.header.Get("apikey"))
+	assert.Equal(t, "Bearer "+key, captured.header.Get("Authorization"))
+	assert.Equal(t, "application/json", captured.header.Get("Content-Type"))
+
+	bodyStr := string(captured.body)
+	assert.True(t, strings.Contains(bodyStr, "deleted_at"),
+		"body must include deleted_at; got %q", bodyStr)
+}
+
+// TestArchiveConversation_ServerError verifies that a 500 from Supabase
+// returns an error.
+func TestArchiveConversation_ServerError(t *testing.T) {
+	server, _, _ := newMockSupabase(t, http.StatusInternalServerError, "")
+	c := New(server.URL, "key")
+
+	err := c.ArchiveConversation(context.Background(), uuid.New())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "500", "error must include 500 status code")
+}
+
+// TestArchiveConversation_ZeroRowsIsSuccess verifies the idempotent-replay
+// invariant (#3): a PATCH that matches zero rows (already-archived row, or a
+// replayed archive event) still returns 204 from PostgREST with return=minimal,
+// and the client treats it as success — replaying conversation.archive must not
+// error. A 204 with no body is the no-op success case.
+func TestArchiveConversation_ZeroRowsIsSuccess(t *testing.T) {
+	server, _, _ := newMockSupabase(t, http.StatusNoContent, "")
+	c := New(server.URL, "key")
+
+	err := c.ArchiveConversation(context.Background(), uuid.New())
+	assert.NoError(t, err, "204 zero-rows PATCH must be treated as idempotent success")
+}

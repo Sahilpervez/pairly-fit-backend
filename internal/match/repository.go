@@ -12,6 +12,10 @@ type MatchRepository interface {
 	GetMatches(ctx context.Context, userID uuid.UUID) ([]MatchWithPreview, error)
 	GetMatch(ctx context.Context, matchID uuid.UUID) (*Match, error)
 	Unmatch(ctx context.Context, matchID uuid.UUID, by uuid.UUID) error
+	// UnmatchTx is the transactional variant of Unmatch. The service calls this
+	// inside a service-owned transaction to atomically update the match row and
+	// enqueue the conversation.archive outbox event.
+	UnmatchTx(ctx context.Context, tx *gorm.DB, matchID uuid.UUID, by uuid.UUID) error
 	GetConversationByMatchID(ctx context.Context, matchID uuid.UUID) (*Conversation, error)
 }
 
@@ -79,10 +83,17 @@ func (r *PGRepository) GetMatch(ctx context.Context, matchID uuid.UUID) (*Match,
 }
 
 func (r *PGRepository) Unmatch(ctx context.Context, matchID uuid.UUID, by uuid.UUID) error {
-	return r.db.WithContext(ctx).
+	return r.UnmatchTx(ctx, r.db, matchID, by)
+}
+
+// UnmatchTx updates the match row (unmatched_at + unmatched_by) using the
+// provided transaction handle. The service calls this inside a service-owned
+// transaction so the unmatch and outbox enqueue commit atomically.
+func (r *PGRepository) UnmatchTx(ctx context.Context, tx *gorm.DB, matchID uuid.UUID, by uuid.UUID) error {
+	return tx.WithContext(ctx).
 		Model(&Match{}).
 		Where("id = ?", matchID).
-		Updates(map[string]interface{}{
+		Updates(map[string]any{
 			"unmatched_at": gorm.Expr("NOW()"),
 			"unmatched_by": by,
 		}).Error

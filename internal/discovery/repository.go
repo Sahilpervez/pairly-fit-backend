@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 	"github.com/pairly/fit-backend/internal/domain"
+	"github.com/pairly/fit-backend/internal/outbox"
 	"gorm.io/gorm"
 )
 
@@ -21,6 +22,17 @@ type DiscoveryRepository interface {
 	FindMatch(ctx context.Context, userAID, userBID uuid.UUID) (*Match, error)
 	CreateMatch(ctx context.Context, match *Match) error
 	CreateConversation(ctx context.Context, conv *Conversation) error
+	// CreateMatchWithOutbox inserts the match row, the legacy local conversations
+	// row, and an outbox event atomically in a single gorm transaction.
+	// userAID and userBID are the canonically-ordered participant IDs.
+	CreateMatchWithOutbox(
+		ctx      context.Context,
+		match    *Match,
+		conv     *Conversation,
+		enqueuer OutboxEnqueuer,
+		userAID  uuid.UUID,
+		userBID  uuid.UUID,
+	) error
 	GetBoost(ctx context.Context, userID uuid.UUID) (*Boost, error)
 	CreateBoost(ctx context.Context, boost *Boost) error
 	ListCandidates(ctx context.Context, viewerID uuid.UUID, q CandidateQuery) ([]CandidateRow, error)
@@ -188,6 +200,40 @@ func (r *PGRepository) GetActiveBoostedUserIDs(ctx context.Context) ([]uuid.UUID
 		return nil, fmt.Errorf("getting boosted user ids: %w", err)
 	}
 	return ids, nil
+}
+
+// CreateMatchWithOutbox inserts the match row, the legacy local conversations row,
+// and a conversation.create.dm outbox event atomically in one gorm transaction.
+// The conv.ID must be pre-allocated by the caller before opening the transaction
+// so the same UUID is used for both the legacy conversations row and the Supabase
+// conversations row provisioned by the outbox worker.
+func (r *PGRepository) CreateMatchWithOutbox(
+	ctx context.Context,
+	match *Match,
+	conv *Conversation,
+	enqueuer OutboxEnqueuer,
+	userAID uuid.UUID,
+	userBID uuid.UUID,
+) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 1. Insert match row.
+		if err := tx.Create(match).Error; err != nil {
+			return err
+		}
+		// 2. Insert legacy local conversations row (kept until B8).
+		if err := tx.Create(conv).Error; err != nil {
+			return err
+		}
+		// 3. Enqueue conversation.create.dm atomically.
+		return enqueuer.Enqueue(ctx, tx, "conversation.create.dm", conv.ID,
+			outbox.ConversationCreateDMPayload{
+				ConversationID: conv.ID,
+				MatchID:        match.ID,
+				UserAID:        userAID,
+				UserBID:        userBID,
+				CreatedAt:      time.Now().UTC(),
+			})
+	})
 }
 
 // ListCandidates returns discoverable, non-banned, not-self, not-already-swiped

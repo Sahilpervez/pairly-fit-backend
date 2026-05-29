@@ -12,6 +12,7 @@ import (
 	"github.com/mmcloughlin/geohash"
 	"github.com/pairly/fit-backend/internal/config"
 	"github.com/pairly/fit-backend/internal/domain"
+	"gorm.io/gorm"
 )
 
 var (
@@ -51,20 +52,35 @@ type MatchNotifier interface {
 	NotifyMatch(ctx context.Context, userAID, userBID uuid.UUID, matchID uuid.UUID) error
 }
 
+// OutboxEnqueuer is the consumer-local interface for enqueueing outbox events
+// atomically within an existing database transaction.
+// *outbox.Service satisfies this interface structurally.
+type OutboxEnqueuer interface {
+	Enqueue(ctx context.Context, tx *gorm.DB, eventType string, aggregateID uuid.UUID, payload any) error
+}
+
 // Service handles discovery business logic.
 type Service struct {
 	repo      DiscoveryRepository
 	userRepo  UserRepository
 	matchRepo MatchNotifier
+	enqueuer  OutboxEnqueuer
 	cfg       *config.Config
 }
 
 // NewService creates a new discovery Service.
-func NewService(repo DiscoveryRepository, userRepo UserRepository, matchRepo MatchNotifier, cfg *config.Config) *Service {
+func NewService(
+	repo      DiscoveryRepository,
+	userRepo  UserRepository,
+	matchRepo MatchNotifier,
+	enqueuer  OutboxEnqueuer,
+	cfg       *config.Config,
+) *Service {
 	return &Service{
 		repo:      repo,
 		userRepo:  userRepo,
 		matchRepo: matchRepo,
+		enqueuer:  enqueuer,
 		cfg:       cfg,
 	}
 }
@@ -318,23 +334,40 @@ func (s *Service) Swipe(ctx context.Context, swiperID uuid.UUID, req SwipeReques
 				UserAID: userAID,
 				UserBID: userBID,
 			}
-			if err := s.repo.CreateMatch(ctx, match); err != nil {
-				return nil, err
-			}
 
+			// Allocate conversation_id before the transaction so the same UUID
+			// is shared by the legacy local conversations row AND the Supabase
+			// conversations row provisioned by the outbox worker.
+			convID := uuid.New()
 			conv := &Conversation{
-				ID:      uuid.New(),
+				ID:      convID,
 				MatchID: match.ID,
 			}
-			if err := s.repo.CreateConversation(ctx, conv); err != nil {
-				return nil, err
+
+			if s.enqueuer != nil {
+				// Transactional path: match + legacy conversation + outbox event
+				// all commit atomically.
+				if err := s.repo.CreateMatchWithOutbox(
+					ctx, match, conv, s.enqueuer, userAID, userBID,
+				); err != nil {
+					return nil, err
+				}
+			} else {
+				// Soft-fail path: no enqueuer injected (e.g. tests that don't
+				// need outbox). Fall back to the legacy non-transactional writes.
+				if err := s.repo.CreateMatch(ctx, match); err != nil {
+					return nil, err
+				}
+				if err := s.repo.CreateConversation(ctx, conv); err != nil {
+					return nil, err
+				}
 			}
 
 			if s.matchRepo != nil {
 				_ = s.matchRepo.NotifyMatch(ctx, swiperID, req.TargetID, match.ID)
 			}
 
-			return &SwipeResponse{Matched: true, MatchID: &match.ID}, nil
+			return &SwipeResponse{Matched: true, MatchID: &match.ID, ConversationID: &convID}, nil
 		}
 	}
 

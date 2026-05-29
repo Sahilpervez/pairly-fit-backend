@@ -20,8 +20,9 @@ type SwipeRequest struct {
 
 // SwipeResponse is returned after a swipe.
 type SwipeResponse struct {
-	Matched bool       `json:"matched"`
-	MatchID *uuid.UUID `json:"match_id,omitempty"`
+	Matched        bool       `json:"matched"`
+	MatchID        *uuid.UUID `json:"match_id,omitempty"`
+	ConversationID *uuid.UUID `json:"conversation_id,omitempty"` // set only when Matched==true
 }
 
 // DiscoveryCard represents a user's profile card in the feed.

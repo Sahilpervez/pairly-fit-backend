@@ -172,7 +172,7 @@ func main() {
 	nutritionistUsers := &nutritionistUserAdapter{inner: userRepo}
 
 	// Services
-	matchSvc := match.NewService(matchRepo)
+	matchSvc := match.NewService(matchRepo, outboxSvc, database)
 	coachSvc := coach.NewService(coachRepo, coachUsers, slogger)
 	moderationSvc := moderation.NewService(moderationRepo)
 	authSvc := auth.NewService(authRepo, jwt, supabaseJWT, cfg, faceVerif, emailer, fbVerif, outboxSvc, database)
@@ -184,7 +184,7 @@ func main() {
 	discoveryUsers := &discoveryUserAdapter{inner: userRepo, sub: subscriptionSvc}
 	discoverySvc := discovery.NewService(
 		&discoveryQuotaAdapter{PGRepository: discoveryRepo, sub: subscriptionSvc},
-		discoveryUsers, matchNotifier, cfg,
+		discoveryUsers, matchNotifier, outboxSvc, cfg,
 	)
 	chatSvc := chat.NewService(chatRepo, notifSvc, blob, slogger)
 	chatadminSvc := chatadmin.NewService(supabaseClient, slogger)

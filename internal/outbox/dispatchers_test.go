@@ -41,7 +41,7 @@ func (l *fakeWarnLogger) callCount() int {
 
 // fakeSupabaseClient is a hand-written SupabaseRestClient fake that records
 // each call. It satisfies the consumer-local SupabaseRestClient interface
-// declared in dispatchers.go.
+// declared in dispatchers.go (all four methods).
 type fakeSupabaseClient struct {
 	mu sync.Mutex
 
@@ -50,6 +50,12 @@ type fakeSupabaseClient struct {
 
 	softDeleteCalls []uuid.UUID
 	softDeleteErr   error
+
+	createConvDMCalls []ConversationCreateDMPayload
+	createConvDMErr   error
+
+	archiveConvCalls []uuid.UUID
+	archiveConvErr   error
 }
 
 func (c *fakeSupabaseClient) UpsertChatUser(_ context.Context, payload UserUpsertPayload) error {
@@ -64,6 +70,20 @@ func (c *fakeSupabaseClient) SoftDeleteChatUser(_ context.Context, userID uuid.U
 	defer c.mu.Unlock()
 	c.softDeleteCalls = append(c.softDeleteCalls, userID)
 	return c.softDeleteErr
+}
+
+func (c *fakeSupabaseClient) CreateConversationDM(_ context.Context, payload ConversationCreateDMPayload) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.createConvDMCalls = append(c.createConvDMCalls, payload)
+	return c.createConvDMErr
+}
+
+func (c *fakeSupabaseClient) ArchiveConversation(_ context.Context, conversationID uuid.UUID) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.archiveConvCalls = append(c.archiveConvCalls, conversationID)
+	return c.archiveConvErr
 }
 
 // --- Registry ----------------------------------------------------------------
@@ -258,4 +278,115 @@ func TestNewUserDeleteHandler_ClientErrorPropagates(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, clientErr) || err.Error() == clientErr.Error(),
 		"client error must propagate; got: %v", err)
+}
+
+// --- conversation.create.dm handler ------------------------------------------
+
+// TestConversationCreateDMHandler_HappyPath verifies the handler decodes the
+// payload and forwards it to client.CreateConversationDM intact.
+func TestConversationCreateDMHandler_HappyPath(t *testing.T) {
+	client := &fakeSupabaseClient{}
+	handler := NewConversationCreateDMHandler(client)
+
+	want := ConversationCreateDMPayload{
+		ConversationID: uuid.New(),
+		MatchID:        uuid.New(),
+		UserAID:        uuid.New(),
+		UserBID:        uuid.New(),
+	}
+	payloadBytes, err := json.Marshal(want)
+	require.NoError(t, err)
+
+	err = handler(context.Background(), Outbox{
+		EventType: "conversation.create.dm",
+		Payload:   payloadBytes,
+	})
+	require.NoError(t, err)
+
+	require.Len(t, client.createConvDMCalls, 1, "CreateConversationDM must be called once")
+	got := client.createConvDMCalls[0]
+	assert.Equal(t, want.ConversationID, got.ConversationID)
+	assert.Equal(t, want.MatchID, got.MatchID)
+	assert.Equal(t, want.UserAID, got.UserAID)
+	assert.Equal(t, want.UserBID, got.UserBID)
+	assert.Empty(t, client.archiveConvCalls, "ArchiveConversation must not be called")
+}
+
+// TestConversationCreateDMHandler_MalformedJSON verifies that malformed JSON
+// returns an error tagged with "conversation.create.dm unmarshal" and does not
+// call the client.
+func TestConversationCreateDMHandler_MalformedJSON(t *testing.T) {
+	client := &fakeSupabaseClient{}
+	handler := NewConversationCreateDMHandler(client)
+
+	err := handler(context.Background(), Outbox{
+		EventType: "conversation.create.dm",
+		Payload:   []byte("not json"),
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "conversation.create.dm unmarshal",
+		"error must be tagged with handler name")
+	assert.Empty(t, client.createConvDMCalls, "client must not be called when unmarshal fails")
+}
+
+// TestConversationCreateDMHandler_ClientError verifies that a client error is
+// returned so the outbox marks the row for retry.
+func TestConversationCreateDMHandler_ClientError(t *testing.T) {
+	clientErr := errors.New("supabase rpc 503")
+	client := &fakeSupabaseClient{createConvDMErr: clientErr}
+	handler := NewConversationCreateDMHandler(client)
+
+	payload, _ := json.Marshal(ConversationCreateDMPayload{
+		ConversationID: uuid.New(),
+		MatchID:        uuid.New(),
+		UserAID:        uuid.New(),
+		UserBID:        uuid.New(),
+	})
+	err := handler(context.Background(), Outbox{Payload: payload})
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, clientErr) || err.Error() == clientErr.Error(),
+		"client error must propagate; got: %v", err)
+}
+
+// --- conversation.archive handler --------------------------------------------
+
+// TestConversationArchiveHandler_HappyPath verifies the handler decodes the
+// payload and forwards only the conversation_id to ArchiveConversation.
+func TestConversationArchiveHandler_HappyPath(t *testing.T) {
+	client := &fakeSupabaseClient{}
+	handler := NewConversationArchiveHandler(client)
+
+	convID := uuid.New()
+	payloadBytes, err := json.Marshal(ConversationArchivePayload{
+		ConversationID: convID,
+		Reason:         "unmatched",
+	})
+	require.NoError(t, err)
+
+	err = handler(context.Background(), Outbox{
+		EventType: "conversation.archive",
+		Payload:   payloadBytes,
+	})
+	require.NoError(t, err)
+
+	require.Len(t, client.archiveConvCalls, 1, "ArchiveConversation must be called once")
+	assert.Equal(t, convID, client.archiveConvCalls[0],
+		"ArchiveConversation must receive the decoded conversation_id")
+	assert.Empty(t, client.createConvDMCalls, "CreateConversationDM must not be called")
+}
+
+// TestConversationArchiveHandler_MalformedJSON verifies the error tagging path
+// for conversation.archive.
+func TestConversationArchiveHandler_MalformedJSON(t *testing.T) {
+	client := &fakeSupabaseClient{}
+	handler := NewConversationArchiveHandler(client)
+
+	err := handler(context.Background(), Outbox{
+		EventType: "conversation.archive",
+		Payload:   []byte("{broken"),
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "conversation.archive unmarshal",
+		"error must be tagged with handler name")
+	assert.Empty(t, client.archiveConvCalls, "client must not be called when unmarshal fails")
 }

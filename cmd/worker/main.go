@@ -52,6 +52,8 @@ func main() {
 	registry := outbox.NewRegistry(slogger)
 	registry.Register("user.upsert", outbox.NewUserUpsertHandler(supaClient))
 	registry.Register("user.delete", outbox.NewUserDeleteHandler(supaClient))
+	registry.Register("conversation.create.dm", outbox.NewConversationCreateDMHandler(supaClient))
+	registry.Register("conversation.archive", outbox.NewConversationArchiveHandler(supaClient))
 
 	outboxSvc := outbox.NewService(
 		outboxRepo,

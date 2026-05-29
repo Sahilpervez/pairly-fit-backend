@@ -82,6 +82,99 @@ func (c *Client) UpsertChatUser(ctx context.Context, payload outbox.UserUpsertPa
 	return nil
 }
 
+// CreateConversationDM calls the provision_dm_conversation() Postgres RPC via
+// PostgREST to atomically insert one conversations row and two chat_participants
+// rows for a DM conversation. The RPC runs as SECURITY DEFINER inside a single
+// Postgres transaction, giving full atomicity in one network round-trip.
+//
+// URL: POST {baseURL}/rest/v1/rpc/provision_dm_conversation
+// Headers: apikey: service_role, Authorization: Bearer service_role,
+//
+//	Content-Type: application/json
+//
+// Body: { "p_conv_id": uuid, "p_match_id": uuid, "p_user_a": uuid, "p_user_b": uuid }
+// The RPC returns VOID; PostgREST returns 204 on success. Any 2xx is success.
+func (c *Client) CreateConversationDM(ctx context.Context, payload outbox.ConversationCreateDMPayload) error {
+	body, err := json.Marshal(map[string]any{
+		"p_conv_id":  payload.ConversationID.String(),
+		"p_match_id": payload.MatchID.String(),
+		"p_user_a":   payload.UserAID.String(),
+		"p_user_b":   payload.UserBID.String(),
+	})
+	if err != nil {
+		return fmt.Errorf("supabase create conversation dm marshal: %w", err)
+	}
+
+	url := c.baseURL + "/rest/v1/rpc/provision_dm_conversation"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("supabase create conversation dm request: %w", err)
+	}
+	req.Header.Set("apikey", c.serviceRoleKey)
+	req.Header.Set("Authorization", "Bearer "+c.serviceRoleKey)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("supabase create conversation dm: %w", err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.ReadAll(resp.Body) // drain body for connection reuse
+
+	if resp.StatusCode >= 500 {
+		return fmt.Errorf("supabase create conversation dm: status %d", resp.StatusCode)
+	}
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("supabase create conversation dm: status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// ArchiveConversation sets deleted_at = now() on a conversations row via
+// Supabase PostgREST PATCH. The operation is idempotent — writing deleted_at
+// on an already-archived row is a no-op semantically.
+//
+// URL: PATCH {baseURL}/rest/v1/conversations?id=eq.<conversationID>
+// Headers: apikey: service_role, Authorization: Bearer service_role,
+//
+//	Content-Type: application/json, Prefer: return=minimal
+//
+// Body: { "deleted_at": "<now UTC>" }
+// Returns 204 on success.
+func (c *Client) ArchiveConversation(ctx context.Context, conversationID uuid.UUID) error {
+	body, err := json.Marshal(map[string]any{
+		"deleted_at": time.Now().UTC(),
+	})
+	if err != nil {
+		return fmt.Errorf("supabase archive conversation marshal: %w", err)
+	}
+
+	url := c.baseURL + "/rest/v1/conversations?id=eq." + conversationID.String()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, url, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("supabase archive conversation request: %w", err)
+	}
+	req.Header.Set("apikey", c.serviceRoleKey)
+	req.Header.Set("Authorization", "Bearer "+c.serviceRoleKey)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Prefer", "return=minimal")
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("supabase archive conversation: %w", err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.ReadAll(resp.Body) // drain body for connection reuse
+
+	if resp.StatusCode >= 500 {
+		return fmt.Errorf("supabase archive conversation: status %d", resp.StatusCode)
+	}
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("supabase archive conversation: status %d", resp.StatusCode)
+	}
+	return nil
+}
+
 // SoftDeleteChatUser sets deleted_at = now() on a chat_users row via Supabase
 // PostgREST PATCH. The operation is idempotent — an already soft-deleted row
 // accepts the same UPDATE without error.

@@ -84,6 +84,7 @@ func NewUserUpsertHandler(client SupabaseRestClient) EventHandler {
 // ---- user.delete handler ----
 
 // UserDeletePayload is the payload shape for the user.delete event.
+
 // Producer: user.Service.DeleteAccount and admin.Service.DeleteUser.
 // Worker action: UPDATE chat_users SET deleted_at=now() WHERE id=?.
 type UserDeletePayload struct {
@@ -103,6 +104,55 @@ func NewUserDeleteHandler(client SupabaseRestClient) EventHandler {
 	}
 }
 
+// ---- conversation.create.dm handler ----
+
+// ConversationCreateDMPayload is the payload for conversation.create.dm.
+// Producer: discovery.Service mutual-match path (Swipe).
+// Worker action: call provision_dm_conversation() RPC on Supabase.
+type ConversationCreateDMPayload struct {
+	ConversationID uuid.UUID `json:"conversation_id"`
+	MatchID        uuid.UUID `json:"match_id"`
+	UserAID        uuid.UUID `json:"user_a_id"`
+	UserBID        uuid.UUID `json:"user_b_id"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// NewConversationCreateDMHandler returns an EventHandler that provisions a DM
+// conversation in Supabase via the provision_dm_conversation() RPC. The operation
+// is idempotent: ON CONFLICT DO NOTHING inside the RPC means retries are no-ops.
+func NewConversationCreateDMHandler(client SupabaseRestClient) EventHandler {
+	return func(ctx context.Context, event Outbox) error {
+		var payload ConversationCreateDMPayload
+		if err := UnmarshalPayload(event.Payload, &payload); err != nil {
+			return fmt.Errorf("conversation.create.dm unmarshal: %w", err)
+		}
+		return client.CreateConversationDM(ctx, payload)
+	}
+}
+
+// ---- conversation.archive handler ----
+
+// ConversationArchivePayload is the payload for conversation.archive.
+// Producer: match.Service.Unmatch.
+// Worker action: PATCH conversations SET deleted_at=now() WHERE id=?
+type ConversationArchivePayload struct {
+	ConversationID uuid.UUID `json:"conversation_id"`
+	Reason         string    `json:"reason"` // "unmatched" | "booking_closed"
+}
+
+// NewConversationArchiveHandler returns an EventHandler that archives a conversation
+// in Supabase by setting deleted_at. The operation is naturally idempotent —
+// updating deleted_at on an already-archived row is a no-op semantically.
+func NewConversationArchiveHandler(client SupabaseRestClient) EventHandler {
+	return func(ctx context.Context, event Outbox) error {
+		var payload ConversationArchivePayload
+		if err := UnmarshalPayload(event.Payload, &payload); err != nil {
+			return fmt.Errorf("conversation.archive unmarshal: %w", err)
+		}
+		return client.ArchiveConversation(ctx, payload.ConversationID)
+	}
+}
+
 // SupabaseRestClient is the minimal interface that dispatchers need from the
 // Supabase HTTP client. Declared here (consumer-local pattern) so that
 // internal/outbox does not import internal/supabase.
@@ -110,6 +160,8 @@ func NewUserDeleteHandler(client SupabaseRestClient) EventHandler {
 type SupabaseRestClient interface {
 	UpsertChatUser(ctx context.Context, payload UserUpsertPayload) error
 	SoftDeleteChatUser(ctx context.Context, userID uuid.UUID) error
+	CreateConversationDM(ctx context.Context, payload ConversationCreateDMPayload) error
+	ArchiveConversation(ctx context.Context, conversationID uuid.UUID) error
 }
 
 // ---- Event catalogue (B2 implements user.upsert and user.delete end-to-end) ----

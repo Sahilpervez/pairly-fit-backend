@@ -2,7 +2,7 @@
 
 **Purpose:** self-contained continuation point for cross-session Phase 5 work. Read this FIRST in any new session that picks up Phase 5.
 
-**Last updated:** 2026-05-28 (B4.5 asymmetric JWT implemented, hardened, smoke-tested end-to-end — uncommitted).
+**Last updated:** 2026-05-29 (B5 match→DM provisioning implemented, hardened by trace, smoke-tested end-to-end — uncommitted).
 
 ---
 
@@ -18,7 +18,7 @@
 | B3 — Webhook (pg_net + HMAC + Vault) | ✅ IMPL DONE (uncommitted) | quill → forge (no truncation!) → claude (linter cleanups + HMAC bug fix) | spec at docs/phase5-b3-spec.md; see B3 block below |
 | B4 — Storage (bucket, RLS, presign) | ✅ IMPL DONE (uncommitted) | quill → forge (no truncation) → claude (linter cleanup) | spec at docs/phase5-b4-spec.md; see B4 block below |
 | **B4.5 — Asymmetric JWT (ES256 + JWKS)** | ✅ IMPL+HARDEN+SMOKE DONE (uncommitted) | quill → forge → claude (deprecation fix) → trace → claude (OIDC discovery fix + smoke) | spec at docs/phase5-b4.5-asymmetric-jwt-spec.md; see B4.5 block below |
-| B5 — Match → conversation provisioning (dm) | ⏳ pending | quill → forge | depends on B1, B2, B3 |
+| **B5 — Match → conversation provisioning (dm)** | ✅ IMPL+HARDEN+SMOKE DONE (uncommitted) | quill → forge → claude (3 spec bug fixes) → trace → claude (security fix + smoke) | spec at docs/phase5-b5-spec.md; see B5 block below |
 | B6 — Booking → conversation provisioning (coach_dm) | ⏳ pending | quill → forge | depends on B5 |
 | B7 — Presence (chat_presence FCM filter) | ⏳ pending | quill → forge | depends on B3, B5 |
 | B8 — Legacy chat removal | ⏳ pending | quill → forge | LAST step; depends on B5 + B6 verified |
@@ -433,3 +433,43 @@ User confirmed: **keep our own ES256 key**, do NOT use Supabase's native JWT sig
 - Set `SUPABASE_JWKS_ISSUER` + `SUPABASE_JWKS_URL` to the tunnel URL BEFORE booting API (empty issuer → soft-fail → JWKS serves `{"keys":[]}`).
 - `cmd/supabase-setup` also needs `SUPABASE_WEBHOOK_SECRET` + `SUPABASE_WEBHOOK_URL` (Vault step runs first); webhook isn't exercised in the ES256 smoke so any valid values work.
 - `SUPABASE_DB_URL` direct conn: `postgresql://postgres:<SUPABASE_DB_PASSWORD>@db.zhuqlquisogwhnlpnrwx.supabase.co:5432/postgres`
+
+---
+
+## B5 — what landed (2026-05-29) — UNCOMMITTED
+
+Match → DM conversation provisioning via the transactional outbox. Two new producers (mutual-match, unmatch), two new outbox events, an atomic provisioning RPC, the v2 messages-INSERT RLS, and the realtime publication on `messages`.
+
+### Files created
+- `supabase/migrations/20260528000001_provision_dm_rpc.sql` (+ down) — `provision_dm_conversation()` SECURITY DEFINER RPC: 1 conversations INSERT + 2 chat_participants INSERTs, all `ON CONFLICT DO NOTHING`. **Grant is service_role ONLY** (see security finding below).
+- `supabase/migrations/20260528000002_realtime_publication.sql` (+ down) — idempotent DO-block adding `messages` to `supabase_realtime`.
+- `supabase/migrations/20260528000003_messages_insert_rls_v2.sql` (+ down) — drops B1 `messages_insert_placeholder`, creates `messages_insert_v2`: `sender_id=auth.uid()` AND `chat_is_participant` AND `chat_user_active` AND not-blocked `NOT EXISTS` (group-chat-ready; refs `messages.conversation_id`, not `NEW.`).
+- `internal/discovery/service_swipe_test.go`, `internal/match/service_test.go` (trace added/hardened these).
+
+### Files modified
+- `internal/supabase/client.go` — `CreateConversationDM` (POST /rest/v1/rpc/provision_dm_conversation) + `ArchiveConversation` (PATCH conversations.deleted_at). Imports outbox for payload types (same as B2's UpsertChatUser).
+- `internal/outbox/dispatchers.go` — `ConversationCreateDMPayload`, `ConversationArchivePayload`, `NewConversationCreateDMHandler` (returns FK error → retry, does NOT swallow), `NewConversationArchiveHandler`; extended `SupabaseRestClient`.
+- `internal/discovery/{service,repository,dto}.go` — `OutboxEnqueuer` iface (payload `any`); `CreateMatchWithOutbox` (match + legacy conv + enqueue in ONE gorm txn); Swipe allocates convID pre-txn, returns `SwipeResponse.ConversationID`.
+- `internal/match/{service,repository}.go` — `OutboxEnqueuer` + local `ConversationArchivePayload`; `NewService(repo, enqueuer, db)`; `Unmatch` resolves conv read-only, skips+warns if nil, then `UnmatchTx`+archive enqueue in one txn.
+- `cmd/api/main.go` (real outboxSvc+db into both services), `cmd/worker/main.go` (registers both handlers).
+
+### SECURITY finding (caught in smoke — IMPORTANT, baked into migration + spec)
+`REVOKE EXECUTE … FROM PUBLIC` is **NOT sufficient on Supabase**. Supabase ships `ALTER DEFAULT PRIVILEGES` that explicitly GRANT EXECUTE to `anon` + `authenticated` on every public-schema function — direct role grants, not PUBLIC, so they survive REVOKE FROM PUBLIC. After the original migration, `aclexplode(proacl)` showed `{postgres, anon, authenticated, service_role}` — meaning any user with a valid JWT could call the SECURITY DEFINER RPC and forge conversations / self-add as participant. Fix: `REVOKE EXECUTE … FROM PUBLIC, anon, authenticated;` (now in the migration + spec). Post-fix grant = `{postgres, service_role}`. **Re-verify this with aclexplode after any future function migration on Supabase.**
+
+### Smoke result (2026-05-29, isolated PG on :5433 + cloudflared tunnel) — ALL PASS
+- Migrations applied to hosted project via psql (no Supabase CLI installed).
+- Mutual match (alice+bob) → outbox `conversation.create.dm status=sent attempts=1` → Supabase conversation `id`=Go-allocated convID, `kind=dm`, `source_id=match_id`, + 2 chat_participants (alice, bob). conversation_id is shared App-PG-local ↔ Supabase.
+- RLS messages INSERT: participant-as-self → **201**; alice spoofing `sender_id=bob` → **403 42501**; non-participant carol → **403 42501**.
+- Unmatch → outbox `conversation.archive sent attempts=1` → conversation `deleted_at` set.
+
+### Other fixes during review (pre-trace)
+3 spec bugs caught before Forge ran: RPC grant scope (the above), `NEW.conversation_id`→`messages.conversation_id` in RLS (would fail to apply), `chat_users_active`→`chat_user_active` (wrong fn name). Plus `map[string]interface{}`→`map[string]any` in match/repository.go UnmatchTx.
+
+### Known gaps before commit
+1. Pre-existing repo-wide gofmt churn (flags files B5 never touched, e.g. match/handler.go, cmd/api/main.go import order). NOT a B5 regression — left for a separate goimports cleanup commit. A goimports-enforcing CI would reject cmd/api/main.go import ordering.
+2. `CreateMatchWithOutbox` + match.Unmatch txn closures have 0% unit coverage (no sqlite/sqlmock driver; only gorm postgres). Covered by the live smoke instead.
+
+### Dev-loop notes for re-smoking B5
+- Host PG occupies :5432 (not ours; rejects pairly). Run isolated smoke PG: `docker run -d --name pairly-smoke-pg -e POSTGRES_DB=pairly -e POSTGRES_USER=pairly -e POSTGRES_PASSWORD=pairly -p 5433:5432 postgres:16-alpine`, then `DATABASE_URL=postgres://pairly:pairly@localhost:5433/pairly?sslmode=disable go run ./cmd/migrate up`. Run API + worker with that DATABASE_URL.
+- Apply Supabase migrations via `psql "$SUPABASE_DB_URL" -f <file>` (no supabase CLI on this box).
+- RLS user-token check needs a live tunnel + `cmd/supabase-setup` re-registering the fresh issuer (same flow as B4.5).
