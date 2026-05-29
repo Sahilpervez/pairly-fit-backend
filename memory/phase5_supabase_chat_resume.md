@@ -2,7 +2,7 @@
 
 **Purpose:** self-contained continuation point for cross-session Phase 5 work. Read this FIRST in any new session that picks up Phase 5.
 
-**Last updated:** 2026-05-25 (after B1 implementation landed locally — uncommitted).
+**Last updated:** 2026-05-28 (B4.5 asymmetric JWT implemented, hardened, smoke-tested end-to-end — uncommitted).
 
 ---
 
@@ -17,6 +17,7 @@
 | B2 — Outbox + cmd/worker | ✅ IMPL DONE (uncommitted) | quill → forge (clipped 2×) → claude (took over) | spec at docs/phase5-b2-spec.md; see B2 block below |
 | B3 — Webhook (pg_net + HMAC + Vault) | ✅ IMPL DONE (uncommitted) | quill → forge (no truncation!) → claude (linter cleanups + HMAC bug fix) | spec at docs/phase5-b3-spec.md; see B3 block below |
 | B4 — Storage (bucket, RLS, presign) | ✅ IMPL DONE (uncommitted) | quill → forge (no truncation) → claude (linter cleanup) | spec at docs/phase5-b4-spec.md; see B4 block below |
+| **B4.5 — Asymmetric JWT (ES256 + JWKS)** | ✅ IMPL+HARDEN+SMOKE DONE (uncommitted) | quill → forge → claude (deprecation fix) → trace → claude (OIDC discovery fix + smoke) | spec at docs/phase5-b4.5-asymmetric-jwt-spec.md; see B4.5 block below |
 | B5 — Match → conversation provisioning (dm) | ⏳ pending | quill → forge | depends on B1, B2, B3 |
 | B6 — Booking → conversation provisioning (coach_dm) | ⏳ pending | quill → forge | depends on B5 |
 | B7 — Presence (chat_presence FCM filter) | ⏳ pending | quill → forge | depends on B3, B5 |
@@ -335,13 +336,13 @@ Quill explicitly flagged a spec inconsistency: §2 SQL skeleton used `json_build
 - `split_part('chat/<conv>/<msg>.jpg', '/', 2)` correctly extracts `<conv>` ✓
 - So storage.objects RLS policies will deny non-participants correctly when called from a real user JWT.
 
-**RLS-denial via user JWT — UNABLE TO VERIFY in this smoke (separate blocker discovered):**
-- Tested via GET `/storage/v1/object/authenticated/chat-attachments/<key>` with both Alice's and Carol's Supabase JWT.
-- Both returned `HTTP 400 {"statusCode":"403","error":"Unauthorized","message":"signature verification failed"}`.
-- Investigation: hosted project's JWKS endpoint returns one **ES256 (EC P-256)** public key (kid `6a4cc4c2-f442-43ad-a9dd-1f559ccb9283`). Modern Supabase projects use JWKS-based verification for user JWTs; only `service_role` + `anon` remain on HS256.
-- Our `MintSupabaseToken` (B1) signs HS256 → Supabase Storage tries ES256 JWKS verification → signature fails before RLS even runs.
-- **This is the "Asymmetric JWT signing" deferred-ledger item — now elevated from "deferred indefinitely" to "blocking mobile chat access".** Updated `docs/supabase-chat-deferred-features.md` with the empirical finding and revised build sketch.
-- Workaround until asymmetric lands: smoke tests use service_role + RPC; mobile-driven Supabase access is unverifiable end-to-end.
+**RLS-denial via user JWT — INITIALLY FAILED, then verified after .env fix (2026-05-27):**
+- First attempt: GET `/storage/v1/object/authenticated/chat-attachments/<key>` with both Alice's and Carol's Supabase JWT both returned `HTTP 400 {"statusCode":"403","error":"Unauthorized","message":"signature verification failed"}`.
+- INITIAL (wrong) diagnosis: assumed ES256 JWKS was the only path on the hosted project; elevated "Asymmetric JWT signing" ledger entry to "blocking mobile chat access".
+- ROOT CAUSE (correct, post-user-clarification): `.env`'s `SUPABASE_JWT_SECRET` had `your-` placeholder prefix from the example template (`your-6otR8...AA==` rather than just the secret). Local mint produced HS256 signature with the wrong secret; Supabase rejected. Legacy HS256 mode IS active on the project — confirmed by user — coexisting with the published ES256 JWKS key.
+- RETRY (after .env correction): Alice (participant) GET → **HTTP 200, 285 bytes returned** ✓; Carol (non-participant) GET → **HTTP 400** with body `{"statusCode":"404","error":"not_found","message":"Object not found"}` ✓ — that's the standard RLS-denial pattern (Supabase returns 404 to avoid leaking object existence to unauthorized callers).
+- Local-verify of Alice's token: HMAC-SHA256(payload, secret) matches the JWT signature byte-for-byte, claims correct (sub, aud=['authenticated'], role=authenticated, iss=pairly-fit-api).
+- LEDGER CORRECTED 2026-05-27: "Asymmetric JWT signing" reverted from "blocking" to "scheduled — long-run quality". User explicitly chose to ship asymmetric anyway (Plan A from the discussion) as the next sub-phase for compliance + key-rotation + reduced-blast-radius posture.
 
 **Tear-down:**
 - Storage objects deleted (2 files cleaned via `DELETE /storage/v1/object/chat-attachments/<full-path>`).
@@ -378,8 +379,57 @@ B4 (current):
 - [x] **NEW BLOCKER discovered (separate from B4 code)**: project uses ES256 JWKS; HS256 user JWTs we mint fail signature verification. Logged + elevated in `docs/supabase-chat-deferred-features.md` → "Asymmetric JWT signing" entry.
 - [ ] B4 commit (suggested header: `feat(chat): phase 5 B4 — chat-attachments storage + presign endpoint`)
 
-When B4 is committed → decide priority:
-- **(a) Spawn quill for asymmetric-JWT (now-blocking)** before B5, OR
-- **(b) Spawn quill for B5 (match → DM provisioning)** and treat asymmetric as parallel track.
+B4 committed (`2fa928f`). RLS-denial verified (post-`.env` fix). HS256 path is fully working — asymmetric is NOT a blocker.
 
-Recommendation: **(a) first** — B5 lights up real mobile flows; without asymmetric, mobile gets sig-verify errors on every Supabase Realtime / Storage call.
+Next sub-phase: **asymmetric JWT (Plan A)** per user direction 2026-05-27 — long-run quality move (compliance, key rotation, reduced shared-secret risk). Workflow: atlas → quill → forge → smoke → commit, then on to B5.
+
+---
+
+## B4.5 — what landed (2026-05-28) — UNCOMMITTED
+
+Hard cutover from HS256 to ES256 (ECDSA P-256) for the Supabase-delegated user JWT, plus a public JWKS endpoint registered with Supabase as a third-party JWT issuer.
+
+### Files created
+- `scripts/gen-supabase-jwt-key.sh` — generates ECDSA P-256 PKCS#8 PEM + UUID kid into `secrets/`; chmod 600 PEM; `-f` force-overwrite; uuidgen→python3 fallback for kid
+- `internal/auth/jwks_handler.go` — `JWKSHandler` (nil-safe). Serves `GET /.well-known/jwks.json` AND `GET /.well-known/openid-configuration` (both `Cache-Control: public, max-age=3600`). On soft-fail (nil svc): JWKS → `{"keys":[]}`, openid-config → empty strings, both HTTP 200.
+- `internal/auth/jwks_handler_test.go` — handler tests (shape, soft-fail, cache-control, content-type)
+- `cmd/supabase-setup/main_test.go` — structural-mirror tests for third-party-auth (incl. unknown-field-name guard)
+
+### Files modified
+- `internal/auth/supabase_jwt.go` — REPLACED HS256 with ES256. `SupabaseJWTService` holds `*ecdsa.PrivateKey` + precomputed `jwk JWK`. `LoadECPrivateKey` accepts PKCS#8 + SEC1, rejects RSA + non-P256. `buildJWK` uses `x509.MarshalPKIXPublicKey` + DER-tail slice (Go 1.24-safe; avoids deprecated `pub.X/.Y`). `Kid()` exported for startup logging. NO HS256 fallback (hard cutover) — constructor errors if key/kid/issuer missing.
+- `internal/auth/supabase_jwt_test.go` — full ES256 test suite (Trace + parent additions)
+- `internal/server/server.go` — `RegisterPublicWellKnown(fn func(*gin.RouterGroup))` mounts routes on root group (no auth middleware)
+- `cmd/api/main.go` — `NewSupabaseJWTService` soft-fail wiring; startup log `kid`; `JWKSHandler` registered via `RegisterPublicWellKnown`
+- `cmd/supabase-setup/main.go` — Step 2 added: idempotent GET-then-POST to Supabase Management API `/v1/projects/{ref}/config/auth/third-party-auth` with `{jwks_url, oidc_issuer_url}`
+- `internal/config/config.go` — added `Supabase` fields: `JWTPrivateKeyPEM`, `JWTPrivateKeyPath`, `JWTKid`, `JWTKidPath`, `JWKSIssuer`. Legacy `JWTSecret` kept for overlap window (loaded but NEVER read — remove post-deploy).
+- `.env.example` — deprecated `SUPABASE_JWT_SECRET`; added ES256 + Management API vars
+
+### CRITICAL smoke finding (NOT in design/spec)
+Supabase's Management API silently requires `<issuer>/.well-known/openid-configuration` to exist. Its error message blames the JWKS URL ("could not fetch your JWKS URL") but the API actually probes the **OIDC discovery doc first** and never touches JWKS if discovery 404s. Fix: added `openidConfig` handler returning the 5 OIDC-Discovery-1.0-§3 required fields (`issuer`, `jwks_uri`, `response_types_supported`, `subject_types_supported`, `id_token_signing_alg_values_supported=["ES256"]`). **This handler has NO dedicated test yet — gap to close before/with commit.**
+
+### Smoke result (2026-05-28, cloudflared tunnel)
+End-to-end PASS:
+- `GET /.well-known/jwks.json` (local + tunnel) → single JWK, kty=EC, crv=P-256, kid=`ffaf7472-da2f-49c3-9517-330b455e1086`
+- `GET /.well-known/openid-configuration` (local + tunnel) → correct discovery doc
+- `cmd/supabase-setup` → Vault secrets pushed + third-party auth issuer registered (Supabase fetched + accepted)
+- signup + login → `supabase_token` minted: alg=ES256, kid matches, iss=tunnel URL, sub=App PG user_id, aud=[authenticated], role=authenticated, ttl=3600s
+- Supabase REST `/rest/v1/conversations` with valid ES256 token → **HTTP 200 `[]`** (signature verified, RLS applied, new user has no rows)
+- Same endpoint with tampered token → **HTTP 401 `PGRST301 No suitable key or wrong key type`** (signature actively checked)
+
+### Architecture decision (2026-05-28)
+User confirmed: **keep our own ES256 key**, do NOT use Supabase's native JWT signing key (`6A4CC4C2-F442-43AD-A9DD-1F559CCB9283`, ECC P-256, discovery at `…supabase.co/auth/v1/.well-known/jwks.json`). That native key is GoTrue's — its JWKS is `key_ops:["verify"]` only (private half not exposed), so we can't mint with it. Using it would mean delegating identity to Supabase Auth (abandoning custom auth handlers + making Supabase the identity authority). Both keys coexist on the project; Supabase routes verification by `iss` claim. Native key left untouched (GoTrue unused).
+
+### Verification (Go-side)
+- `go build ./...` clean; `go vet ./...` clean; `go test ./... -race` all OK
+- `internal/auth/` coverage 31.9%; `LoadECPrivateKey` 100%; `jwks_handler.go` 100% (pre-openid-config addition)
+
+### Known gaps before commit
+1. `openidConfig` handler has no test (added during smoke, after Trace ran)
+2. Stale HS256 doc-strings in `internal/auth/service.go:50,355` + `handler.go:398-399` (Swagger `@Description` still says HS256) — left for post-deploy follow-up that removes `JWTSecret`
+3. `.env` holds an ephemeral trycloudflare URL (gitignored; rotate per smoke)
+
+### Dev-loop notes for re-smoking B4.5
+- API must run where it can read `secrets/` (host `go run`, not the container unless secrets/ is mounted). cloudflared tunnel → `cloudflared tunnel --url http://localhost:8080 --no-autoupdate`.
+- Set `SUPABASE_JWKS_ISSUER` + `SUPABASE_JWKS_URL` to the tunnel URL BEFORE booting API (empty issuer → soft-fail → JWKS serves `{"keys":[]}`).
+- `cmd/supabase-setup` also needs `SUPABASE_WEBHOOK_SECRET` + `SUPABASE_WEBHOOK_URL` (Vault step runs first); webhook isn't exercised in the ES256 smoke so any valid values work.
+- `SUPABASE_DB_URL` direct conn: `postgresql://postgres:<SUPABASE_DB_PASSWORD>@db.zhuqlquisogwhnlpnrwx.supabase.co:5432/postgres`

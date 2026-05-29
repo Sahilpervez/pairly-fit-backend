@@ -112,14 +112,18 @@ func main() {
 
 	jwt := auth.NewJWTService(cfg)
 
-	// Supabase JWT minting: soft-fail per design §J.2 #4 — if SUPABASE_JWT_SECRET
-	// is unset, log a warning and pass nil so login still succeeds with empty
-	// supabase_token fields. Chat-side recovery is via /auth/supabase-token.
+	// Supabase JWT minting: soft-fail per design §J.2 #4 — if the ES256 private key
+	// is missing or unloadable, log a warning and pass nil so login still succeeds
+	// with empty supabase_token fields. Chat-side recovery is via /auth/supabase-token.
 	supabaseJWT, err := auth.NewSupabaseJWTService(cfg)
 	if err != nil {
 		slogger.Warn("supabase jwt minting disabled (soft-fail)", "error", err)
 		supabaseJWT = nil
+	} else {
+		slogger.Info("supabase es256 jwt loaded", "kid", supabaseJWT.Kid())
 	}
+
+	jwksH := auth.NewJWKSHandler(supabaseJWT) // nil-safe; serves {"keys":[]} on soft-fail
 
 	// B2 outbox: real service writing to supabase_outbox.
 	// The API only enqueues — it never calls Run. The worker binary drains.
@@ -216,6 +220,10 @@ func main() {
 
 	srv.RegisterV1Routes(func(rg *gin.RouterGroup) {
 		wireRoutes(rg, jwt, authH, userH, discoveryH, matchH, eventH, qrH, upgradeH, coachH, moderationH, notificationH, chatH, chatadminH, subscriptionH, bookingH, nutritionistH, adminH)
+	})
+
+	srv.RegisterPublicWellKnown(func(rg *gin.RouterGroup) {
+		jwksH.Register(rg)
 	})
 
 	quit := make(chan os.Signal, 1)

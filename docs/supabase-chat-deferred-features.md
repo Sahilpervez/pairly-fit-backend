@@ -22,19 +22,16 @@
 - `pg_cron` job every 30s drains `webhook_outbox WHERE status='pending' AND next_retry_at <= now()`, exponential backoff, dead-letter after N attempts.
 - Add metrics: outbox lag, dead-letter count.
 
-### Asymmetric JWT signing (RS256 / ES256 + JWKS)
-**Status:** ELEVATED 2026-05-27 — was "deferred indefinitely"; now **blocking mobile chat access**.  
-**Why deferred (original):** HS256 with a shared `SUPABASE_JWT_SECRET` is the cheapest path; asymmetric was framed as a compliance-only need (SOC2/HIPAA/PCI-DSS).  
-**Why now blocking (empirical, B4 smoke 2026-05-27):** The hosted project `zhuqlquisogwhnlpnrwx` exposes a JWKS endpoint with **one ES256 (EC P-256) key** at `<SUPABASE_URL>/auth/v1/.well-known/jwks.json`. Modern Supabase projects default to JWKS-based verification for end-user JWTs and only retain HS256 verification for the perpetual `service_role` + `anon` keys. Our `MintSupabaseToken` (B1) signs HS256 with `SUPABASE_JWT_SECRET`, but Supabase Storage / Realtime / PostgREST verify USER tokens via the ES256 JWKS key — so every user-side request to Supabase fails with `{"statusCode":"403","error":"Unauthorized","message":"signature verification failed"}` regardless of what we set `SUPABASE_JWT_SECRET` to. **This makes mobile-driven chat unusable until we ship asymmetric minting.**  
-**Trigger to revisit:** NOW, before B5 ships (B5 lights up real DM provisioning; mobile will start hitting Supabase Realtime + Storage; users will see signature errors).  
-**Sketch when we build it (revised):**
-- Generate an ES256 EC P-256 keypair (private key kept by Go; public key published).
-- `internal/auth/supabase_jwt.go`: replace HS256 signing with ES256 using `golang-jwt/jwt/v5`'s `jwt.SigningMethodES256`. Add a `kid` claim matching the JWKS entry.
-- New endpoint `GET /.well-known/jwks.json` that publishes our public key in JWKS format (single rotating key sufficient for v1; key rotation runbook deferred).
-- Configure the Supabase project's JWT-signing-keys settings to **trust our JWKS URL** as a third-party issuer (Supabase Dashboard → Project Settings → API → JWT keys → Add third-party signing key with `jwks_url`). Document this in a one-time `cmd/supabase-setup`-style binary or just as a deploy step.
-- Alternative if Supabase doesn't support third-party JWKS: roll back the hosted project's user-JWT setting to HS256 (legacy mode). Newer projects may not expose this toggle — check before pursuing.
-- Mobile contract unchanged: still receives `supabase_token` from `/auth/login`/`signup`; signing algorithm switch is transparent.
-**Workaround until shipped:** smoke tests that need user-level Supabase access use service_role + RPC to verify RLS predicates directly (`SELECT chat_is_participant(...)` works); end-to-end mobile→Supabase flow is unverifiable until asymmetric lands.
+### Asymmetric JWT signing (ES256 + JWKS)
+**Status:** ✅ SHIPPED 2026-05-28 (sub-phase B4.5). No longer deferred — moved here for historical record. Design `docs/phase5-b4.5-asymmetric-jwt-design.md`, spec `docs/phase5-b4.5-asymmetric-jwt-spec.md`.  
+**What shipped:** hard cutover from HS256 to ES256 (ECDSA P-256). `internal/auth/supabase_jwt.go` mints with `jwt.SigningMethodES256` + `kid` + `iss` (our API base URL). `internal/auth/jwks_handler.go` serves `GET /.well-known/jwks.json` AND `GET /.well-known/openid-configuration` on an auth-free route group. `cmd/supabase-setup` registers our issuer with the Supabase Management API (`POST /v1/projects/{ref}/config/auth/third-party-auth`) — no manual Dashboard step. `scripts/gen-supabase-jwt-key.sh` provisions the keypair into `secrets/` (gitignored, PEM chmod 600).  
+**Smoke-verified end-to-end (2026-05-28, cloudflared tunnel):** valid ES256 token → Supabase REST HTTP 200 (RLS applied); tampered token → HTTP 401 `PGRST301`.  
+**Gotcha worth remembering:** Supabase's Management API requires an OIDC discovery doc at `<issuer>/.well-known/openid-configuration` — it probes that FIRST and never touches the JWKS URL if discovery 404s, while the error message misleadingly blames the JWKS URL. Neither design nor spec anticipated this; the discovery handler was added during smoke.  
+**Decision:** we use OUR OWN key, not Supabase's native GoTrue signing key (`6A4CC4C2-…`, ECC P-256). That native key's JWKS is `key_ops:["verify"]` only — the private half is never exposed, so we cannot mint with it; using it would mean delegating identity to Supabase Auth. Both coexist on the project; Supabase routes verification by `iss`.
+
+**Follow-ups still open (NOT done in B4.5):**
+- Remove the legacy `SUPABASE_JWT_SECRET` config field (`internal/config/config.go`) + stale HS256 Swagger `@Description` strings in `internal/auth/service.go` + `handler.go` — bundle into a post-deploy cleanup once all in-flight HS256 tokens have expired (~1h TTL).
+- Multi-key rotation (see "Supabase JWT key rotation runbook" below) — B4.5 ships a single key.
 
 ### Supabase JWT key rotation runbook
 **Status:** deferred  

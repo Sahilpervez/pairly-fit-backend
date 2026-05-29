@@ -37,11 +37,27 @@ type Config struct {
 		URL            string
 		ServiceRoleKey string
 		AnonKey        string
-		JWTSecret      string
-		JWTTokenTTL    time.Duration // default 1h; env SUPABASE_JWT_TOKEN_TTL
-		WebhookSecret  string        // SUPABASE_WEBHOOK_SECRET — required; HMAC key
-		WebhookURL     string        // SUPABASE_WEBHOOK_URL    — required; URL for cmd/supabase-setup
-		DBUrl          string        // SUPABASE_DB_URL         — required; direct PG wire URL
+
+		// --- HS256 path (kept for the migration overlap window — see B4.5 §F) ---
+		// Remove in the follow-up commit ~2h post-deploy once all in-flight HS256 tokens expire.
+		JWTSecret string
+
+		// --- ES256 path (B4.5) ---
+		// Inline PEM string — CI/secret-manager escape hatch; takes precedence over path.
+		JWTPrivateKeyPEM string // SUPABASE_JWT_PRIVATE_KEY_PEM
+		// Filesystem path to the PKCS#8 PEM; default secrets/supabase-jwt-private.pem.
+		JWTPrivateKeyPath string // SUPABASE_JWT_PRIVATE_KEY_PATH
+		// Inline kid string — takes precedence over path.
+		JWTKid string // SUPABASE_JWT_KID
+		// Filesystem path to the kid file; default secrets/supabase-jwt-kid.
+		JWTKidPath string // SUPABASE_JWT_KID_PATH
+		// Issuer URL embedded in the JWT iss claim; must match the Supabase third-party config.
+		JWKSIssuer string // SUPABASE_JWKS_ISSUER
+
+		JWTTokenTTL   time.Duration // default 1h; env SUPABASE_JWT_TOKEN_TTL
+		WebhookSecret string        // SUPABASE_WEBHOOK_SECRET — required; HMAC key
+		WebhookURL    string        // SUPABASE_WEBHOOK_URL    — required; URL for cmd/supabase-setup
+		DBUrl         string        // SUPABASE_DB_URL         — required; direct PG wire URL
 	}
 	BlobStore string
 	S3        struct {
@@ -134,6 +150,11 @@ func Load() (*Config, error) {
 	cfg.Supabase.ServiceRoleKey = getEnv("SUPABASE_SERVICE_ROLE_KEY", "")
 	cfg.Supabase.AnonKey = getEnv("SUPABASE_ANON_KEY", "")
 	cfg.Supabase.JWTSecret = getEnv("SUPABASE_JWT_SECRET", "")
+	cfg.Supabase.JWTPrivateKeyPEM = getEnv("SUPABASE_JWT_PRIVATE_KEY_PEM", "")
+	cfg.Supabase.JWTPrivateKeyPath = getEnv("SUPABASE_JWT_PRIVATE_KEY_PATH", "secrets/supabase-jwt-private.pem")
+	cfg.Supabase.JWTKid = getEnv("SUPABASE_JWT_KID", "")
+	cfg.Supabase.JWTKidPath = getEnv("SUPABASE_JWT_KID_PATH", "secrets/supabase-jwt-kid")
+	cfg.Supabase.JWKSIssuer = getEnv("SUPABASE_JWKS_ISSUER", "")
 	supabaseJWTTTL, err := time.ParseDuration(getEnv("SUPABASE_JWT_TOKEN_TTL", "1h"))
 	if err != nil {
 		return nil, fmt.Errorf("invalid SUPABASE_JWT_TOKEN_TTL: %w", err)

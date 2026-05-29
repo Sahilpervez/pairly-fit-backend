@@ -83,6 +83,13 @@ func (s *Server) RegisterV1Routes(fn func(rg *gin.RouterGroup)) {
 	fn(v1)
 }
 
+// RegisterPublicWellKnown mounts routes at the root (/) of the server, outside /api/v1.
+// Use for RFC 8615 well-known URIs such as /.well-known/jwks.json.
+func (s *Server) RegisterPublicWellKnown(fn func(rg *gin.RouterGroup)) {
+	root := s.router.Group("")
+	fn(root)
+}
+
 // @Summary      Health check
 // @Description  Returns 200 if the server is running
 // @Tags         health

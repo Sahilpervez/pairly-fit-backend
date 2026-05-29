@@ -14,11 +14,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
 	"time"
@@ -87,7 +91,31 @@ func main() {
 		"url_host", parsed.Host, // log host, never full URL (may carry auth)
 	)
 
-	slogger.Info("supabase-setup complete", "secrets_written", 2)
+	// Step 2: Configure Supabase third-party JWT issuer via Management API.
+	accessToken := requireEnv("SUPABASE_ACCESS_TOKEN")
+	projectRef := requireEnv("SUPABASE_PROJECT_REF")
+	jwksURL := requireEnv("SUPABASE_JWKS_URL")
+	jwksIssuer := requireEnv("SUPABASE_JWKS_ISSUER")
+
+	if _, err := url.ParseRequestURI(jwksURL); err != nil {
+		slogger.Error("SUPABASE_JWKS_URL is not a valid URL", "error", err)
+		os.Exit(1)
+	}
+	if _, err := url.ParseRequestURI(jwksIssuer); err != nil {
+		slogger.Error("SUPABASE_JWKS_ISSUER is not a valid URL", "error", err)
+		os.Exit(1)
+	}
+
+	if err := configureThirdPartyAuth(ctx, slogger, accessToken, projectRef, jwksURL, jwksIssuer); err != nil {
+		slogger.Error("configure third-party auth", "error", err)
+		os.Exit(1)
+	}
+	slogger.Info("supabase third-party auth configured",
+		"jwks_url", jwksURL,
+		"issuer_host", mustHost(jwksIssuer),
+	)
+
+	slogger.Info("supabase-setup complete", "steps", "vault+third-party-auth")
 }
 
 // vaultUpdateSecretExists probes pg_proc to determine whether the
@@ -149,6 +177,113 @@ func updateVaultSecret(ctx context.Context, db *sql.DB, name, newValue string, u
 		return fmt.Errorf("raw update vault.secrets: %w", err)
 	}
 	return nil
+}
+
+// configureThirdPartyAuth registers our JWKS issuer with the Supabase Management API.
+// It is idempotent: if the issuer is already configured, it logs and returns nil.
+//
+// API reference (confirmed available on Free tier, 2026-05-27):
+//
+//	GET  https://api.supabase.com/v1/projects/{ref}/config/auth/third-party-auth
+//	POST https://api.supabase.com/v1/projects/{ref}/config/auth/third-party-auth
+//
+// Failure surface:
+//   - HTTP 422 with "Fetching of the JWT signing keys (JWKS) for this Third-Party Auth
+//     integration failed." means Supabase could not reach or parse the JWKS URL.
+//     Most likely cause: jwksURL is not yet publicly reachable over HTTPS.
+func configureThirdPartyAuth(
+	ctx context.Context,
+	log *slog.Logger,
+	accessToken, projectRef, jwksURL, issuerURL string,
+) error {
+	baseURL := "https://api.supabase.com"
+	endpointPath := fmt.Sprintf("/v1/projects/%s/config/auth/third-party-auth", projectRef)
+
+	// Step 1: GET — list existing providers to check idempotency.
+	getReq, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+endpointPath, nil)
+	if err != nil {
+		return fmt.Errorf("build GET request: %w", err)
+	}
+	getReq.Header.Set("Authorization", "Bearer "+accessToken)
+	getReq.Header.Set("Content-Type", "application/json")
+
+	httpClient := &http.Client{Timeout: 15 * time.Second}
+	getResp, err := httpClient.Do(getReq)
+	if err != nil {
+		return fmt.Errorf("GET third-party-auth: %w", err)
+	}
+	defer getResp.Body.Close()
+
+	getBody, err := io.ReadAll(getResp.Body)
+	if err != nil {
+		return fmt.Errorf("read GET response: %w", err)
+	}
+	if getResp.StatusCode != http.StatusOK {
+		return fmt.Errorf("GET third-party-auth: status %d: %s", getResp.StatusCode, string(getBody))
+	}
+
+	// Step 2: parse provider list; check if our issuer is already present.
+	var providers []struct {
+		OIDCIssuerURL string `json:"oidc_issuer_url"`
+	}
+	if err := json.Unmarshal(getBody, &providers); err != nil {
+		return fmt.Errorf("decode GET response: %w", err)
+	}
+	for _, p := range providers {
+		if p.OIDCIssuerURL == issuerURL {
+			log.Info("third-party auth already configured for issuer — skipping POST",
+				"issuer", issuerURL,
+			)
+			return nil
+		}
+	}
+
+	// Step 3: POST to register the new provider.
+	payload, _ := json.Marshal(map[string]string{
+		"jwks_url":        jwksURL,
+		"oidc_issuer_url": issuerURL,
+	})
+	postReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+endpointPath,
+		bytes.NewReader(payload))
+	if err != nil {
+		return fmt.Errorf("build POST request: %w", err)
+	}
+	postReq.Header.Set("Authorization", "Bearer "+accessToken)
+	postReq.Header.Set("Content-Type", "application/json")
+
+	postResp, err := httpClient.Do(postReq)
+	if err != nil {
+		return fmt.Errorf("POST third-party-auth: %w", err)
+	}
+	defer postResp.Body.Close()
+
+	postBody, err := io.ReadAll(postResp.Body)
+	if err != nil {
+		return fmt.Errorf("read POST response: %w", err)
+	}
+
+	switch postResp.StatusCode {
+	case http.StatusOK, http.StatusCreated:
+		return nil
+	case http.StatusUnprocessableEntity:
+		// Supabase returns 422 when it cannot fetch/parse the JWKS URL.
+		// Surface a clear message: the URL must be publicly reachable over HTTPS.
+		return fmt.Errorf(
+			"Supabase could not fetch your JWKS URL (%s) — is it publicly reachable over HTTPS? "+
+				"For local dev, start a cloudflared tunnel first. Raw response: %s",
+			jwksURL, string(postBody),
+		)
+	default:
+		return fmt.Errorf("POST third-party-auth: status %d: %s", postResp.StatusCode, string(postBody))
+	}
+}
+
+func mustHost(rawURL string) string {
+	u, err := url.ParseRequestURI(rawURL)
+	if err != nil {
+		return rawURL
+	}
+	return u.Host
 }
 
 func requireEnv(key string) string {

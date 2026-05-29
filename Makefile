@@ -1,4 +1,4 @@
-.PHONY: build run migrate swagger test lint docker-build docker-up docker-down
+.PHONY: build run migrate swagger test lint docker-build docker-up docker-down gen-supabase-jwt-key
 
 build:
 	go build -o bin/api ./cmd/api
@@ -30,3 +30,6 @@ docker-up:
 
 docker-down:
 	docker compose down -v
+
+gen-supabase-jwt-key:
+	@bash scripts/gen-supabase-jwt-key.sh $(if $(F),-f,)
