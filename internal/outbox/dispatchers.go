@@ -153,6 +153,39 @@ func NewConversationArchiveHandler(client SupabaseRestClient) EventHandler {
 	}
 }
 
+// ---- conversation.create.coach_dm handler ----
+
+// ConversationCreateCoachDMPayload is the payload for conversation.create.coach_dm.
+// Producer: booking.Service.Confirm (only on pending→confirmed transition).
+// Worker action: call provision_coach_dm_conversation() RPC on Supabase.
+// Fields mirror the B5 ConversationCreateDMPayload but use booking_id/client_id/provider_id
+// instead of match_id/user_a_id/user_b_id to reflect the booking domain.
+type ConversationCreateCoachDMPayload struct {
+	ConversationID uuid.UUID `json:"conversation_id"`
+	BookingID      uuid.UUID `json:"booking_id"`
+	ClientID       uuid.UUID `json:"client_id"`
+	ProviderID     uuid.UUID `json:"provider_id"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// NewConversationCreateCoachDMHandler returns an EventHandler that provisions a
+// coach DM conversation in Supabase via the provision_coach_dm_conversation() RPC.
+// The operation is idempotent: ON CONFLICT DO NOTHING inside the RPC means retries
+// are no-ops.
+//
+// FK ordering: chat_participants.user_id FKs to chat_users(id). Both client and
+// provider must already be mirrored before this handler runs. The handler RETURNS
+// the error on FK violation so the outbox retries — do NOT swallow.
+func NewConversationCreateCoachDMHandler(client SupabaseRestClient) EventHandler {
+	return func(ctx context.Context, event Outbox) error {
+		var payload ConversationCreateCoachDMPayload
+		if err := UnmarshalPayload(event.Payload, &payload); err != nil {
+			return fmt.Errorf("conversation.create.coach_dm unmarshal: %w", err)
+		}
+		return client.CreateConversationCoachDM(ctx, payload)
+	}
+}
+
 // SupabaseRestClient is the minimal interface that dispatchers need from the
 // Supabase HTTP client. Declared here (consumer-local pattern) so that
 // internal/outbox does not import internal/supabase.
@@ -162,6 +195,7 @@ type SupabaseRestClient interface {
 	SoftDeleteChatUser(ctx context.Context, userID uuid.UUID) error
 	CreateConversationDM(ctx context.Context, payload ConversationCreateDMPayload) error
 	ArchiveConversation(ctx context.Context, conversationID uuid.UUID) error
+	CreateConversationCoachDM(ctx context.Context, payload ConversationCreateCoachDMPayload) error
 }
 
 // ---- Event catalogue (B2 implements user.upsert and user.delete end-to-end) ----

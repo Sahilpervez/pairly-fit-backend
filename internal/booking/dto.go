@@ -21,6 +21,7 @@ type BookingResponse struct {
 	Kind            string  `json:"kind"`
 	Status          string  `json:"status"`
 	DietPlanID      *string `json:"diet_plan_id,omitempty"`
+	ConversationID  *string `json:"conversation_id,omitempty"` // set after Confirm; absent otherwise
 	ScheduledAt     *string `json:"scheduled_at,omitempty"`
 	DurationMinutes *int    `json:"duration_minutes,omitempty"`
 	LocationAddress *string `json:"location_address,omitempty"`
@@ -51,6 +52,11 @@ func toResponse(b *Booking) BookingResponse {
 	if b.DietPlanID != nil {
 		s := b.DietPlanID.String()
 		resp.DietPlanID = &s
+	}
+
+	if b.ConversationID != nil {
+		s := b.ConversationID.String()
+		resp.ConversationID = &s
 	}
 
 	if b.ScheduledAt != nil {

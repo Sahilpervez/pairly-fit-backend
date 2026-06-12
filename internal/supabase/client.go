@@ -130,6 +130,54 @@ func (c *Client) CreateConversationDM(ctx context.Context, payload outbox.Conver
 	return nil
 }
 
+// CreateConversationCoachDM calls the provision_coach_dm_conversation() Postgres RPC
+// via PostgREST to atomically insert one conversations row and two chat_participants
+// rows for a coach DM conversation. Parallel to CreateConversationDM (B5) but
+// hardcodes kind='coach_dm' and uses p_booking_id as source_id.
+//
+// URL: POST {baseURL}/rest/v1/rpc/provision_coach_dm_conversation
+// Headers: apikey: service_role, Authorization: Bearer service_role,
+//
+//	Content-Type: application/json
+//
+// Body: { "p_conv_id": uuid, "p_booking_id": uuid, "p_client": uuid, "p_provider": uuid }
+// The RPC returns VOID; PostgREST returns 204 on success. Any 2xx is success.
+func (c *Client) CreateConversationCoachDM(ctx context.Context, payload outbox.ConversationCreateCoachDMPayload) error {
+	body, err := json.Marshal(map[string]any{
+		"p_conv_id":    payload.ConversationID.String(),
+		"p_booking_id": payload.BookingID.String(),
+		"p_client":     payload.ClientID.String(),
+		"p_provider":   payload.ProviderID.String(),
+	})
+	if err != nil {
+		return fmt.Errorf("supabase create conversation coach_dm marshal: %w", err)
+	}
+
+	url := c.baseURL + "/rest/v1/rpc/provision_coach_dm_conversation"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("supabase create conversation coach_dm request: %w", err)
+	}
+	req.Header.Set("apikey", c.serviceRoleKey)
+	req.Header.Set("Authorization", "Bearer "+c.serviceRoleKey)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("supabase create conversation coach_dm: %w", err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.ReadAll(resp.Body) // drain body for connection reuse
+
+	if resp.StatusCode >= 500 {
+		return fmt.Errorf("supabase create conversation coach_dm: status %d", resp.StatusCode)
+	}
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("supabase create conversation coach_dm: status %d", resp.StatusCode)
+	}
+	return nil
+}
+
 // ArchiveConversation sets deleted_at = now() on a conversations row via
 // Supabase PostgREST PATCH. The operation is idempotent — writing deleted_at
 // on an already-archived row is a no-op semantically.

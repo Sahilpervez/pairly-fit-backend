@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 
 	"github.com/pairly/fit-backend/internal/domain"
 )
@@ -17,16 +18,37 @@ type BookingNotifier interface {
 	Notify(ctx context.Context, userID uuid.UUID, kind string, payload any) error
 }
 
+// OutboxEnqueuer is the consumer-local interface for enqueueing outbox events
+// atomically within an existing database transaction.
+// *outbox.Service satisfies this interface structurally.
+type OutboxEnqueuer interface {
+	Enqueue(ctx context.Context, tx *gorm.DB, eventType string, aggregateID uuid.UUID, payload any) error
+}
+
 // Service handles booking business logic.
 type Service struct {
 	repo     Repository
 	notifier BookingNotifier
 	log      *slog.Logger
+	enqueuer OutboxEnqueuer // may be nil (test-only guard; production always injects)
+	db       *gorm.DB       // may be nil (test-only guard; production always injects)
 }
 
 // NewService creates a new booking Service.
-func NewService(repo Repository, notifier BookingNotifier, log *slog.Logger) *Service {
-	return &Service{repo: repo, notifier: notifier, log: log}
+func NewService(
+	repo Repository,
+	notifier BookingNotifier,
+	log *slog.Logger,
+	enqueuer OutboxEnqueuer,
+	db *gorm.DB,
+) *Service {
+	return &Service{
+		repo:     repo,
+		notifier: notifier,
+		log:      log,
+		enqueuer: enqueuer,
+		db:       db,
+	}
 }
 
 // authorize loads the booking and verifies the caller is a participant.
@@ -182,6 +204,8 @@ func (s *Service) CreateBooking(ctx context.Context, clientID uuid.UUID, req Cre
 }
 
 // Confirm transitions a booking from pending to confirmed. Provider only.
+// B6: atomically enqueues conversation.create.coach_dm in the same transaction
+// as the status update and conversation_id write.
 func (s *Service) Confirm(ctx context.Context, userID, id uuid.UUID) (BookingResponse, error) {
 	b, err := s.authorize(ctx, id, userID)
 	if err != nil {
@@ -191,8 +215,10 @@ func (s *Service) Confirm(ctx context.Context, userID, id uuid.UUID) (BookingRes
 		return BookingResponse{}, ErrForbidden
 	}
 
-	if err := s.repo.UpdateStatus(ctx, id, domain.BookingPending, domain.BookingConfirmed); err != nil {
-		return BookingResponse{}, err // ErrInvalidTransition bubbles
+	convID := uuid.New() // allocate before the txn — consistent with B5 pattern
+
+	if err := s.repo.ConfirmTx(ctx, id, convID, b.ClientID, b.ProviderID, s.enqueuer, s.db); err != nil {
+		return BookingResponse{}, err // ErrInvalidTransition or txn error bubbles
 	}
 
 	fresh, err := s.repo.GetByID(ctx, id)
@@ -225,18 +251,27 @@ func (s *Service) Confirm(ctx context.Context, userID, id uuid.UUID) (BookingRes
 
 // Cancel transitions a booking from pending or confirmed to cancelled.
 // Either participant may cancel.
+// B6: if the booking was confirmed (ConversationID != nil), atomically enqueues
+// conversation.archive with reason "booking_cancelled". If the booking was still
+// pending (no conversation was ever provisioned), the archive is skipped.
 func (s *Service) Cancel(ctx context.Context, userID, id uuid.UUID) (BookingResponse, error) {
 	b, err := s.authorize(ctx, id, userID)
 	if err != nil {
 		return BookingResponse{}, err
 	}
 
-	// Only pending or confirmed bookings can be cancelled
+	// Only pending or confirmed bookings can be cancelled.
 	if b.Status != string(domain.BookingPending) && b.Status != string(domain.BookingConfirmed) {
 		return BookingResponse{}, ErrInvalidTransition
 	}
 
-	if err := s.repo.UpdateStatus(ctx, id, domain.BookingStatus(b.Status), domain.BookingCancelled); err != nil {
+	if b.ConversationID == nil {
+		// B6: booking was never confirmed — no conversation was provisioned.
+		// Log and skip archive (correct per spec §R3).
+		s.log.Info("cancel: booking had no conversation_id, skipping archive", "booking_id", id)
+	}
+
+	if err := s.repo.CancelTx(ctx, id, domain.BookingStatus(b.Status), b.ConversationID, s.enqueuer, s.db); err != nil {
 		return BookingResponse{}, err // ErrInvalidTransition bubbles on concurrent race
 	}
 
@@ -249,6 +284,8 @@ func (s *Service) Cancel(ctx context.Context, userID, id uuid.UUID) (BookingResp
 }
 
 // Complete transitions a booking from confirmed to completed. Provider only.
+// B6: intentionally emits NO conversation.archive event — the coach_dm conversation
+// stays open after a completed booking so participants can follow up. See §J.2 #1.
 func (s *Service) Complete(ctx context.Context, userID, id uuid.UUID) (BookingResponse, error) {
 	b, err := s.authorize(ctx, id, userID)
 	if err != nil {

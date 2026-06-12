@@ -543,3 +543,77 @@ func TestArchiveConversation_ZeroRowsIsSuccess(t *testing.T) {
 	err := c.ArchiveConversation(context.Background(), uuid.New())
 	assert.NoError(t, err, "204 zero-rows PATCH must be treated as idempotent success")
 }
+
+// --- CreateConversationCoachDM -----------------------------------------------
+
+// TestCreateConversationCoachDM_Success verifies the request shape: POST to
+// /rest/v1/rpc/provision_coach_dm_conversation with the required headers and
+// correct JSON body keys, returns 204 → nil.
+func TestCreateConversationCoachDM_Success(t *testing.T) {
+	server, captured, mu := newMockSupabase(t, http.StatusNoContent, "")
+	const key = "service-role-key-XYZ"
+	c := New(server.URL, key)
+
+	convID := uuid.New()
+	bookingID := uuid.New()
+	clientID := uuid.New()
+	providerID := uuid.New()
+
+	err := c.CreateConversationCoachDM(context.Background(), outbox.ConversationCreateCoachDMPayload{
+		ConversationID: convID,
+		BookingID:      bookingID,
+		ClientID:       clientID,
+		ProviderID:     providerID,
+	})
+	require.NoError(t, err)
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	assert.Equal(t, http.MethodPost, captured.method, "must POST")
+	assert.Equal(t, "/rest/v1/rpc/provision_coach_dm_conversation", captured.path,
+		"path must be /rest/v1/rpc/provision_coach_dm_conversation")
+
+	assert.Equal(t, key, captured.header.Get("apikey"))
+	assert.Equal(t, "Bearer "+key, captured.header.Get("Authorization"))
+	assert.Equal(t, "application/json", captured.header.Get("Content-Type"))
+
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(captured.body, &body))
+	assert.Equal(t, convID.String(), body["p_conv_id"])
+	assert.Equal(t, bookingID.String(), body["p_booking_id"])
+	assert.Equal(t, clientID.String(), body["p_client"])
+	assert.Equal(t, providerID.String(), body["p_provider"])
+}
+
+// TestCreateConversationCoachDM_ServerError verifies that a 500 from Supabase
+// returns an error (drives outbox retry).
+func TestCreateConversationCoachDM_ServerError(t *testing.T) {
+	server, _, _ := newMockSupabase(t, http.StatusInternalServerError, "")
+	c := New(server.URL, "key")
+
+	err := c.CreateConversationCoachDM(context.Background(), outbox.ConversationCreateCoachDMPayload{
+		ConversationID: uuid.New(),
+		BookingID:      uuid.New(),
+		ClientID:       uuid.New(),
+		ProviderID:     uuid.New(),
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "500", "error must include 500 status code")
+}
+
+// TestCreateConversationCoachDM_ClientError verifies that a 4xx (e.g. 422 from
+// PostgREST on a bad argument) returns an error so the outbox retries.
+func TestCreateConversationCoachDM_ClientError(t *testing.T) {
+	server, _, _ := newMockSupabase(t, http.StatusUnprocessableEntity, `{"message":"bad uuid"}`)
+	c := New(server.URL, "key")
+
+	err := c.CreateConversationCoachDM(context.Background(), outbox.ConversationCreateCoachDMPayload{
+		ConversationID: uuid.New(),
+		BookingID:      uuid.New(),
+		ClientID:       uuid.New(),
+		ProviderID:     uuid.New(),
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "422", "error must include 422 status code")
+}

@@ -14,6 +14,7 @@ type Booking struct {
 	ProviderID         uuid.UUID  `gorm:"column:provider_id;not null"`
 	Kind               string     `gorm:"column:kind;not null"`
 	DietPlanID         *uuid.UUID `gorm:"column:diet_plan_id"`
+	ConversationID     *uuid.UUID `gorm:"column:conversation_id"` // set on Confirm (B6); null before confirmation
 	ScheduledAt        *time.Time `gorm:"column:scheduled_at"`
 	DurationMinutes    *int       `gorm:"column:duration_minutes"`
 	LocationAddress    *string    `gorm:"column:location_address"`

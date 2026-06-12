@@ -2,7 +2,7 @@
 
 **Purpose:** self-contained continuation point for cross-session Phase 5 work. Read this FIRST in any new session that picks up Phase 5.
 
-**Last updated:** 2026-05-29 (B5 match→DM provisioning implemented, hardened by trace, smoke-tested end-to-end — uncommitted).
+**Last updated:** 2026-06-13 (B6 booking→coach_dm provisioning implemented, hardened, smoke-tested — uncommitted).
 
 ---
 
@@ -19,7 +19,7 @@
 | B4 — Storage (bucket, RLS, presign) | ✅ IMPL DONE (uncommitted) | quill → forge (no truncation) → claude (linter cleanup) | spec at docs/phase5-b4-spec.md; see B4 block below |
 | **B4.5 — Asymmetric JWT (ES256 + JWKS)** | ✅ IMPL+HARDEN+SMOKE DONE (uncommitted) | quill → forge → claude (deprecation fix) → trace → claude (OIDC discovery fix + smoke) | spec at docs/phase5-b4.5-asymmetric-jwt-spec.md; see B4.5 block below |
 | **B5 — Match → conversation provisioning (dm)** | ✅ IMPL+HARDEN+SMOKE DONE (uncommitted) | quill → forge → claude (3 spec bug fixes) → trace → claude (security fix + smoke) | spec at docs/phase5-b5-spec.md; see B5 block below |
-| B6 — Booking → conversation provisioning (coach_dm) | ⏳ pending | quill → forge | depends on B5 |
+| **B6 — Booking → coach_dm provisioning** | ✅ IMPL+HARDEN+SMOKE DONE (uncommitted) | quill → forge → trace (zero defects) → claude (smoke) | spec at docs/phase5-b6-spec.md; see B6 block below |
 | B7 — Presence (chat_presence FCM filter) | ⏳ pending | quill → forge | depends on B3, B5 |
 | B8 — Legacy chat removal | ⏳ pending | quill → forge | LAST step; depends on B5 + B6 verified |
 
@@ -473,3 +473,35 @@ Match → DM conversation provisioning via the transactional outbox. Two new pro
 - Host PG occupies :5432 (not ours; rejects pairly). Run isolated smoke PG: `docker run -d --name pairly-smoke-pg -e POSTGRES_DB=pairly -e POSTGRES_USER=pairly -e POSTGRES_PASSWORD=pairly -p 5433:5432 postgres:16-alpine`, then `DATABASE_URL=postgres://pairly:pairly@localhost:5433/pairly?sslmode=disable go run ./cmd/migrate up`. Run API + worker with that DATABASE_URL.
 - Apply Supabase migrations via `psql "$SUPABASE_DB_URL" -f <file>` (no supabase CLI on this box).
 - RLS user-token check needs a live tunnel + `cmd/supabase-setup` re-registering the fresh issuer (same flow as B4.5).
+
+---
+
+## B6 — what landed (2026-06-13) — UNCOMMITTED
+
+Booking → coach_dm conversation provisioning. Confirm provisions, Cancel archives, Complete keeps open (§J.2 #1). All booking kinds (incl. diet_plan) provision — user-confirmed.
+
+### Files created
+- `supabase/migrations/20260529000001_provision_coach_dm_rpc.sql` (+ down) — `provision_coach_dm_conversation` SECURITY DEFINER, kind='coach_dm', source_id=booking_id, ON CONFLICT DO NOTHING; **REVOKE FROM PUBLIC, anon, authenticated** + GRANT service_role (B5 lesson baked in — grant verified `{postgres,service_role}` first try).
+- `migrations/000014_add_booking_conversation_id.{up,down}.sql` — nullable `bookings.conversation_id UUID`; set in Confirm's txn, read by Cancel for the archive payload.
+- `internal/booking/service_test.go` — 8 tests.
+
+### Files modified
+- `internal/booking/{model,service,repository,dto}.go` — `OutboxEnqueuer` iface; `NewService(repo, notifier, log, enqueuer, db)`; `ConfirmTx` (CAS pending→confirmed + conversation_id + create.coach_dm enqueue, one txn; RowsAffected!=1→ErrInvalidTransition pre-enqueue); `CancelTx` (CAS + archive enqueue iff ConversationID!=nil, reason booking_cancelled); Complete unchanged (NO event); `BookingResponse.ConversationID *string` omitempty.
+- `internal/supabase/client.go` — `CreateConversationCoachDM`; `internal/outbox/dispatchers.go` — payload + handler (returns errors → retry), SupabaseRestClient now 5 methods.
+- `cmd/api/main.go:191` (outboxSvc+database wired), `cmd/worker/main.go:57` (handler registered).
+
+### Notes
+- Outbox `aggregate_id` for create.coach_dm is the **booking_id** (domain aggregate), unlike B5 where it was the conversation_id. Payload carries conversation_id. Query the outbox by booking_id, not conv_id.
+- No new RLS / realtime migrations — B5's `messages_insert_v2` is kind-agnostic; `messages` already published.
+- Trace hardening: zero defects, no spec drift.
+
+### Smoke result (2026-06-13) — ALL PASS
+- **Supabase project was AUTO-PAUSED** (INACTIVE; ~2 weeks idle). Restored via Management API `POST /v1/projects/{ref}/restore`; ACTIVE_HEALTHY in <1 min, DNS back ~10s later. **Expect this whenever the project sits idle ≥1 week** — check `GET /v1/projects/{ref}` status first if supabase.co hostnames NXDOMAIN.
+- coach_dm RPC migration applied via psql; grant check `{postgres,service_role}` ✓.
+- No tunnel needed (provisioning is worker/service_role-side only).
+- Confirm: response carries conversation_id; bookings.conversation_id set; outbox sent attempts=1; Supabase conversation kind=coach_dm, source_id=booking_id, + 2 participants (client, coach) ✓.
+- Cancel confirmed → archive sent reason=booking_cancelled, deleted_at set ✓.
+- Cancel pending → HTTP 200, conv_id NULL, no archive row ✓.
+- Complete → HTTP 200, outbox count unchanged, deleted_at stays null ✓.
+- Dev shortcut: promote provider via `UPDATE users SET role='coach'` then re-login (JWT carries role).
+- Remaining: B7 (presence), B8 (legacy chat removal).

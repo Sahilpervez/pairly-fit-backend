@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
 	"github.com/pairly/fit-backend/internal/domain"
+	"github.com/pairly/fit-backend/internal/outbox"
 )
 
 // Repository defines all data access operations owned by the booking package.
@@ -30,6 +32,18 @@ type Repository interface {
 	// UpdateStatus performs a conditional UPDATE SET status=to WHERE id=id AND status=from
 	// inside a transaction. Returns ErrInvalidTransition when RowsAffected != 1.
 	UpdateStatus(ctx context.Context, id uuid.UUID, from, to domain.BookingStatus) error
+
+	// ConfirmTx transitions a booking from pending to confirmed, sets conversation_id,
+	// and enqueues conversation.create.coach_dm — all in a single transaction.
+	// When db or enqueuer is nil, falls back to non-transactional UpdateStatus only
+	// (test-only path — production always provides both).
+	ConfirmTx(ctx context.Context, id, convID, clientID, providerID uuid.UUID, enqueuer OutboxEnqueuer, db *gorm.DB) error
+
+	// CancelTx transitions a booking from its current status to cancelled and,
+	// if conversationID is non-nil, enqueues conversation.archive — all in a single
+	// transaction. When db or enqueuer is nil, falls back to non-transactional
+	// UpdateStatus only (test-only path — production always provides both).
+	CancelTx(ctx context.Context, id uuid.UUID, from domain.BookingStatus, conversationID *uuid.UUID, enqueuer OutboxEnqueuer, db *gorm.DB) error
 
 	// HasConfirmedDietPlanAccess returns true if clientID has a confirmed or completed
 	// diet_plan booking with nutritionistID as the provider.
@@ -148,6 +162,90 @@ func (r *PGRepository) CoachExists(ctx context.Context, userID uuid.UUID) (bool,
 		return false, fmt.Errorf("checking coach exists: %w", err)
 	}
 	return exists, nil
+}
+
+// ConfirmTx transitions a booking from pending to confirmed, sets conversation_id,
+// and enqueues conversation.create.coach_dm — all in one transaction.
+// Nil-db guard: when db or enqueuer is nil (test-only path), falls back to the
+// non-transactional UpdateStatus.
+func (r *PGRepository) ConfirmTx(
+	ctx context.Context,
+	id, convID, clientID, providerID uuid.UUID,
+	enqueuer OutboxEnqueuer,
+	db *gorm.DB,
+) error {
+	if db == nil || enqueuer == nil {
+		return r.UpdateStatus(ctx, id, domain.BookingPending, domain.BookingConfirmed)
+	}
+
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 1. CAS status update + set conversation_id.
+		res := tx.Exec(
+			`UPDATE bookings
+			 SET status = ?, conversation_id = ?, updated_at = now()
+			 WHERE id = ? AND status = ?`,
+			string(domain.BookingConfirmed), convID, id, string(domain.BookingPending),
+		)
+		if res.Error != nil {
+			return fmt.Errorf("confirming booking: %w", res.Error)
+		}
+		if res.RowsAffected != 1 {
+			return ErrInvalidTransition
+		}
+
+		// 2. Enqueue conversation.create.coach_dm atomically.
+		return enqueuer.Enqueue(ctx, tx, "conversation.create.coach_dm", id,
+			outbox.ConversationCreateCoachDMPayload{
+				ConversationID: convID,
+				BookingID:      id,
+				ClientID:       clientID,
+				ProviderID:     providerID,
+				CreatedAt:      time.Now().UTC(),
+			})
+	})
+}
+
+// CancelTx transitions a booking from its current status to cancelled and,
+// if conversationID is non-nil, enqueues conversation.archive — all in one transaction.
+// Nil-db guard: when db or enqueuer is nil (test-only path), falls back to UpdateStatus.
+func (r *PGRepository) CancelTx(
+	ctx context.Context,
+	id uuid.UUID,
+	from domain.BookingStatus,
+	conversationID *uuid.UUID,
+	enqueuer OutboxEnqueuer,
+	db *gorm.DB,
+) error {
+	if db == nil || enqueuer == nil {
+		return r.UpdateStatus(ctx, id, from, domain.BookingCancelled)
+	}
+
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 1. CAS status update.
+		res := tx.Exec(
+			`UPDATE bookings SET status = ?, updated_at = now() WHERE id = ? AND status = ?`,
+			string(domain.BookingCancelled), id, string(from),
+		)
+		if res.Error != nil {
+			return fmt.Errorf("cancelling booking: %w", res.Error)
+		}
+		if res.RowsAffected != 1 {
+			return ErrInvalidTransition
+		}
+
+		// 2. Enqueue conversation.archive if the booking had been confirmed
+		//    (i.e. a coach_dm conversation was provisioned).
+		if conversationID == nil {
+			// Booking was never confirmed (status was pending) — no conversation exists.
+			// Skip the archive event. Cancel still succeeds.
+			return nil
+		}
+		return enqueuer.Enqueue(ctx, tx, "conversation.archive", *conversationID,
+			outbox.ConversationArchivePayload{
+				ConversationID: *conversationID,
+				Reason:         "booking_cancelled",
+			})
+	})
 }
 
 // GetDietPlan returns a minimal diet plan ref for planID.

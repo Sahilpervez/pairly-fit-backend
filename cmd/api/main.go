@@ -188,7 +188,7 @@ func main() {
 	)
 	chatSvc := chat.NewService(chatRepo, notifSvc, blob, slogger)
 	chatadminSvc := chatadmin.NewService(supabaseClient, slogger)
-	bookingSvc := booking.NewService(bookingRepo, notifSvc, slogger)
+	bookingSvc := booking.NewService(bookingRepo, notifSvc, slogger, outboxSvc, database)
 	nutritionistSvc := nutritionist.NewService(nutritionistRepo, nutritionistUsers, bookingRepo, slogger)
 	upgradeSvc := upgrade.NewService(upgradeRepo, upgradeUsers, upgradeCoach, upgradeNut, cfg, notifSvc, slogger)
 	adminSvc := admin.NewService(adminRepo, outboxSvc)

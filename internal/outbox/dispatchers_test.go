@@ -41,7 +41,7 @@ func (l *fakeWarnLogger) callCount() int {
 
 // fakeSupabaseClient is a hand-written SupabaseRestClient fake that records
 // each call. It satisfies the consumer-local SupabaseRestClient interface
-// declared in dispatchers.go (all four methods).
+// declared in dispatchers.go (all five methods).
 type fakeSupabaseClient struct {
 	mu sync.Mutex
 
@@ -56,6 +56,9 @@ type fakeSupabaseClient struct {
 
 	archiveConvCalls []uuid.UUID
 	archiveConvErr   error
+
+	createConvCoachDMCalls []ConversationCreateCoachDMPayload
+	createConvCoachDMErr   error
 }
 
 func (c *fakeSupabaseClient) UpsertChatUser(_ context.Context, payload UserUpsertPayload) error {
@@ -84,6 +87,13 @@ func (c *fakeSupabaseClient) ArchiveConversation(_ context.Context, conversation
 	defer c.mu.Unlock()
 	c.archiveConvCalls = append(c.archiveConvCalls, conversationID)
 	return c.archiveConvErr
+}
+
+func (c *fakeSupabaseClient) CreateConversationCoachDM(_ context.Context, payload ConversationCreateCoachDMPayload) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.createConvCoachDMCalls = append(c.createConvCoachDMCalls, payload)
+	return c.createConvCoachDMErr
 }
 
 // --- Registry ----------------------------------------------------------------
@@ -389,4 +399,72 @@ func TestConversationArchiveHandler_MalformedJSON(t *testing.T) {
 	assert.Contains(t, err.Error(), "conversation.archive unmarshal",
 		"error must be tagged with handler name")
 	assert.Empty(t, client.archiveConvCalls, "client must not be called when unmarshal fails")
+}
+
+// --- conversation.create.coach_dm handler ------------------------------------
+
+// TestConversationCreateCoachDMHandler_HappyPath verifies the handler decodes
+// the payload and forwards it to client.CreateConversationCoachDM intact.
+func TestConversationCreateCoachDMHandler_HappyPath(t *testing.T) {
+	client := &fakeSupabaseClient{}
+	handler := NewConversationCreateCoachDMHandler(client)
+
+	want := ConversationCreateCoachDMPayload{
+		ConversationID: uuid.New(),
+		BookingID:      uuid.New(),
+		ClientID:       uuid.New(),
+		ProviderID:     uuid.New(),
+	}
+	payloadBytes, err := json.Marshal(want)
+	require.NoError(t, err)
+
+	err = handler(context.Background(), Outbox{
+		EventType: "conversation.create.coach_dm",
+		Payload:   payloadBytes,
+	})
+	require.NoError(t, err)
+
+	require.Len(t, client.createConvCoachDMCalls, 1, "CreateConversationCoachDM must be called once")
+	got := client.createConvCoachDMCalls[0]
+	assert.Equal(t, want.ConversationID, got.ConversationID)
+	assert.Equal(t, want.BookingID, got.BookingID)
+	assert.Equal(t, want.ClientID, got.ClientID)
+	assert.Equal(t, want.ProviderID, got.ProviderID)
+	assert.Empty(t, client.archiveConvCalls, "ArchiveConversation must not be called")
+	assert.Empty(t, client.createConvDMCalls, "CreateConversationDM must not be called")
+}
+
+// TestConversationCreateCoachDMHandler_MalformedJSON verifies that malformed JSON
+// returns an error tagged with "conversation.create.coach_dm unmarshal".
+func TestConversationCreateCoachDMHandler_MalformedJSON(t *testing.T) {
+	client := &fakeSupabaseClient{}
+	handler := NewConversationCreateCoachDMHandler(client)
+
+	err := handler(context.Background(), Outbox{
+		EventType: "conversation.create.coach_dm",
+		Payload:   []byte("not json"),
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "conversation.create.coach_dm unmarshal",
+		"error must be tagged with handler name")
+	assert.Empty(t, client.createConvCoachDMCalls, "client must not be called when unmarshal fails")
+}
+
+// TestConversationCreateCoachDMHandler_ClientError verifies that a client error
+// is returned so the outbox marks the row for retry (FK violation included).
+func TestConversationCreateCoachDMHandler_ClientError(t *testing.T) {
+	clientErr := errors.New("supabase timeout")
+	client := &fakeSupabaseClient{createConvCoachDMErr: clientErr}
+	handler := NewConversationCreateCoachDMHandler(client)
+
+	payload, _ := json.Marshal(ConversationCreateCoachDMPayload{
+		ConversationID: uuid.New(),
+		BookingID:      uuid.New(),
+		ClientID:       uuid.New(),
+		ProviderID:     uuid.New(),
+	})
+	err := handler(context.Background(), Outbox{Payload: payload})
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, clientErr) || err.Error() == clientErr.Error(),
+		"client error must propagate; got: %v", err)
 }
