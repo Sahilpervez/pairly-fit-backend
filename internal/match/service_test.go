@@ -17,11 +17,10 @@ import (
 // fakeMatchRepo implements MatchRepository. Each method can be overridden
 // via a function field; defaults return safe zero values.
 type fakeMatchRepo struct {
-	getMatches             func(ctx context.Context, userID uuid.UUID) ([]MatchWithPreview, error)
-	getMatch               func(ctx context.Context, matchID uuid.UUID) (*Match, error)
-	unmatch                func(ctx context.Context, matchID uuid.UUID, by uuid.UUID) error
-	unmatchTx              func(ctx context.Context, tx *gorm.DB, matchID uuid.UUID, by uuid.UUID) error
-	getConversationByMatch func(ctx context.Context, matchID uuid.UUID) (*Conversation, error)
+	getMatches func(ctx context.Context, userID uuid.UUID) ([]MatchWithPreview, error)
+	getMatch   func(ctx context.Context, matchID uuid.UUID) (*Match, error)
+	unmatch    func(ctx context.Context, matchID uuid.UUID, by uuid.UUID) error
+	unmatchTx  func(ctx context.Context, tx *gorm.DB, matchID uuid.UUID, by uuid.UUID) error
 }
 
 func (r *fakeMatchRepo) GetMatches(ctx context.Context, userID uuid.UUID) ([]MatchWithPreview, error) {
@@ -50,13 +49,6 @@ func (r *fakeMatchRepo) UnmatchTx(ctx context.Context, tx *gorm.DB, matchID uuid
 		return r.unmatchTx(ctx, tx, matchID, by)
 	}
 	return nil
-}
-
-func (r *fakeMatchRepo) GetConversationByMatchID(ctx context.Context, matchID uuid.UUID) (*Conversation, error) {
-	if r.getConversationByMatch != nil {
-		return r.getConversationByMatch(ctx, matchID)
-	}
-	return nil, nil
 }
 
 // fakeOutboxEnqueuerMatch records Enqueue calls for the match package tests.
@@ -96,23 +88,15 @@ func buildMatchWithUsers(userAID, userBID uuid.UUID) *Match {
 	}
 }
 
-// buildConversation returns a Conversation for the given match.
-func buildConversation(matchID uuid.UUID) *Conversation {
-	return &Conversation{
-		ID:        uuid.New(),
-		MatchID:   matchID,
-		CreatedAt: time.Now(),
-	}
-}
-
 // --- tests -------------------------------------------------------------------
 
 // TestUnmatch_NilDBFallback_UsesLegacyPath verifies the spec-D5 nil-db guard:
 // when s.db is nil (unit-test only — production always injects a real db), the
 // service falls back to the legacy non-transactional repo.Unmatch and emits NO
-// archive event, even when a conversation exists. This is by design: without a
-// transaction handle the service cannot atomically pair the match update with
-// the outbox enqueue, so it skips the enqueue rather than risk a non-atomic write.
+// archive event, even when a conversation_id is set on the match. This is by
+// design: without a transaction handle the service cannot atomically pair the
+// match update with the outbox enqueue, so it skips the enqueue rather than
+// risk a non-atomic write.
 //
 // NOTE: the transactional HAPPY PATH (a real *gorm.DB → Enqueue of
 // conversation.archive with reason="unmatched") cannot be exercised in a unit
@@ -121,17 +105,15 @@ func buildConversation(matchID uuid.UUID) *Conversation {
 // smoke (spec §3 criterion 2). See the trace report "cannot verify" section.
 func TestUnmatch_NilDBFallback_UsesLegacyPath(t *testing.T) {
 	userID := uuid.New()
+	convID := uuid.New()
 	match := buildMatchWithUsers(userID, uuid.New())
-	conv := buildConversation(match.ID)
+	match.ConversationID = &convID
 
 	var unmatchCalled bool
 	enqueuer := &fakeOutboxEnqueuerMatch{}
 	repo := &fakeMatchRepo{
 		getMatch: func(_ context.Context, _ uuid.UUID) (*Match, error) {
 			return match, nil
-		},
-		getConversationByMatch: func(_ context.Context, _ uuid.UUID) (*Conversation, error) {
-			return conv, nil
 		},
 		unmatch: func(_ context.Context, gotMatchID uuid.UUID, gotBy uuid.UUID) error {
 			unmatchCalled = true
@@ -150,28 +132,26 @@ func TestUnmatch_NilDBFallback_UsesLegacyPath(t *testing.T) {
 		"nil-db fallback must NOT enqueue an archive event (no txn → no atomic outbox)")
 }
 
-// TestUnmatch_NoConversation_SkipsEnqueue verifies that when
-// GetConversationByMatchID returns nil, Unmatch succeeds and Enqueue is NOT
-// called. This handles legacy matches that pre-date B5.
+// TestUnmatch_NoConversation_SkipsEnqueue verifies that when the match has no
+// conversation_id (nil), Unmatch succeeds and Enqueue is NOT called. This
+// handles legacy matches that pre-date B8 migration 000015.
 func TestUnmatch_NoConversation_SkipsEnqueue(t *testing.T) {
 	userID := uuid.New()
 	match := buildMatchWithUsers(userID, uuid.New())
+	// ConversationID is nil — pre-B8 legacy match
 
 	enqueuer := &fakeOutboxEnqueuerMatch{}
 	repo := &fakeMatchRepo{
 		getMatch: func(_ context.Context, _ uuid.UUID) (*Match, error) {
 			return match, nil
 		},
-		getConversationByMatch: func(_ context.Context, _ uuid.UUID) (*Conversation, error) {
-			return nil, nil // no conversation
-		},
 	}
 
 	svc := NewService(repo, enqueuer, nil)
 	err := svc.Unmatch(context.Background(), match.ID, userID)
 
-	require.NoError(t, err, "Unmatch must succeed when no conversation exists")
-	assert.Empty(t, enqueuer.calls, "Enqueue must not be called when no conversation")
+	require.NoError(t, err, "Unmatch must succeed when no conversation_id is set")
+	assert.Empty(t, enqueuer.calls, "Enqueue must not be called when conversation_id is nil")
 }
 
 // TestUnmatch_NotFound_ReturnsError verifies that when GetMatch returns nil
@@ -213,18 +193,13 @@ func TestUnmatch_NotAuthorized_ReturnsError(t *testing.T) {
 
 // TestUnmatch_GetMatchError_Propagates verifies that a non-nil error from
 // GetMatch (e.g. a DB outage) is returned as-is and short-circuits before any
-// conversation lookup, transaction, or enqueue.
+// transaction or enqueue.
 func TestUnmatch_GetMatchError_Propagates(t *testing.T) {
 	wantErr := errors.New("db down")
-	var convLookupCalled bool
 	enqueuer := &fakeOutboxEnqueuerMatch{}
 	repo := &fakeMatchRepo{
 		getMatch: func(_ context.Context, _ uuid.UUID) (*Match, error) {
 			return nil, wantErr
-		},
-		getConversationByMatch: func(_ context.Context, _ uuid.UUID) (*Conversation, error) {
-			convLookupCalled = true
-			return nil, nil
 		},
 	}
 
@@ -233,42 +208,7 @@ func TestUnmatch_GetMatchError_Propagates(t *testing.T) {
 
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, wantErr), "GetMatch error must propagate; got: %v", err)
-	assert.False(t, convLookupCalled, "must short-circuit before conversation lookup")
 	assert.Empty(t, enqueuer.calls, "must not enqueue when GetMatch errors")
-}
-
-// TestUnmatch_GetConversationError_Propagates verifies that a non-nil error from
-// GetConversationByMatchID propagates and the unmatch is NOT performed (no repo
-// Unmatch call, no enqueue). Resolving the conversation id happens before the
-// transaction, so an error there must abort the whole operation.
-func TestUnmatch_GetConversationError_Propagates(t *testing.T) {
-	userID := uuid.New()
-	match := buildMatchWithUsers(userID, uuid.New())
-	wantErr := errors.New("conversation lookup failed")
-
-	var unmatchCalled bool
-	enqueuer := &fakeOutboxEnqueuerMatch{}
-	repo := &fakeMatchRepo{
-		getMatch: func(_ context.Context, _ uuid.UUID) (*Match, error) {
-			return match, nil
-		},
-		getConversationByMatch: func(_ context.Context, _ uuid.UUID) (*Conversation, error) {
-			return nil, wantErr
-		},
-		unmatch: func(_ context.Context, _ uuid.UUID, _ uuid.UUID) error {
-			unmatchCalled = true
-			return nil
-		},
-	}
-
-	svc := NewService(repo, enqueuer, nil)
-	err := svc.Unmatch(context.Background(), match.ID, userID)
-
-	require.Error(t, err)
-	assert.True(t, errors.Is(err, wantErr),
-		"GetConversationByMatchID error must propagate; got: %v", err)
-	assert.False(t, unmatchCalled, "must not unmatch when conversation lookup errors")
-	assert.Empty(t, enqueuer.calls, "must not enqueue when conversation lookup errors")
 }
 
 // TestUnmatch_UnmatchTxError_Propagates verifies that an error from
@@ -281,9 +221,6 @@ func TestUnmatch_UnmatchTxError_Propagates(t *testing.T) {
 	repo := &fakeMatchRepo{
 		getMatch: func(_ context.Context, _ uuid.UUID) (*Match, error) {
 			return match, nil
-		},
-		getConversationByMatch: func(_ context.Context, _ uuid.UUID) (*Conversation, error) {
-			return nil, nil // no conversation — skip archive
 		},
 		unmatch: func(_ context.Context, _ uuid.UUID, _ uuid.UUID) error {
 			return wantErr

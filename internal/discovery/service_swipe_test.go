@@ -25,8 +25,7 @@ type fakeDiscoveryRepo struct {
 	findReverseSwipe        func(ctx context.Context, swiperID, targetID uuid.UUID, actions []string) (*Swipe, error)
 	findMatch               func(ctx context.Context, userAID, userBID uuid.UUID) (*Match, error)
 	createMatch             func(ctx context.Context, match *Match) error
-	createConversation      func(ctx context.Context, conv *Conversation) error
-	createMatchWithOutbox   func(ctx context.Context, match *Match, conv *Conversation, enqueuer OutboxEnqueuer, userAID, userBID uuid.UUID) error
+	createMatchWithOutbox   func(ctx context.Context, match *Match, convID uuid.UUID, enqueuer OutboxEnqueuer, userAID, userBID uuid.UUID) error
 	getBoost                func(ctx context.Context, userID uuid.UUID) (*Boost, error)
 	createBoost             func(ctx context.Context, boost *Boost) error
 	listCandidates          func(ctx context.Context, viewerID uuid.UUID, q CandidateQuery) ([]CandidateRow, error)
@@ -82,23 +81,16 @@ func (r *fakeDiscoveryRepo) CreateMatch(ctx context.Context, match *Match) error
 	return nil
 }
 
-func (r *fakeDiscoveryRepo) CreateConversation(ctx context.Context, conv *Conversation) error {
-	if r.createConversation != nil {
-		return r.createConversation(ctx, conv)
-	}
-	return nil
-}
-
 func (r *fakeDiscoveryRepo) CreateMatchWithOutbox(
 	ctx context.Context,
 	match *Match,
-	conv *Conversation,
+	convID uuid.UUID,
 	enqueuer OutboxEnqueuer,
 	userAID uuid.UUID,
 	userBID uuid.UUID,
 ) error {
 	if r.createMatchWithOutbox != nil {
-		return r.createMatchWithOutbox(ctx, match, conv, enqueuer, userAID, userBID)
+		return r.createMatchWithOutbox(ctx, match, convID, enqueuer, userAID, userBID)
 	}
 	return nil
 }
@@ -167,20 +159,23 @@ func minimalConfig() *config.Config {
 // --- tests -------------------------------------------------------------------
 
 // TestSwipe_MutualMatch_EnqueuesConversationCreateDM verifies that a mutual
-// like triggers exactly one Enqueue call with eventType="conversation.create.dm"
-// and that SwipeResponse.ConversationID is non-nil.
+// like triggers exactly one Enqueue call with eventType="conversation.create.dm",
+// that SwipeResponse.ConversationID is non-nil, and that the Match passed to
+// CreateMatchWithOutbox carries a non-nil ConversationID.
 func TestSwipe_MutualMatch_EnqueuesConversationCreateDM(t *testing.T) {
 	swiperID := uuid.New()
 	targetID := uuid.New()
 
 	enqueuer := &fakeOutboxEnqueuer{}
+	var capturedMatch *Match
 	repo := &fakeDiscoveryRepo{
 		findReverseSwipe: func(_ context.Context, _, _ uuid.UUID, _ []string) (*Swipe, error) {
 			return &Swipe{ID: uuid.New(), SwiperID: targetID, TargetID: swiperID, Action: "like"}, nil
 		},
-		createMatchWithOutbox: func(_ context.Context, _ *Match, _ *Conversation, e OutboxEnqueuer, _, _ uuid.UUID) error {
+		createMatchWithOutbox: func(_ context.Context, m *Match, convID uuid.UUID, e OutboxEnqueuer, _, _ uuid.UUID) error {
+			capturedMatch = m
 			// Simulate what the real implementation does: call enqueuer.Enqueue.
-			return e.Enqueue(context.Background(), nil, "conversation.create.dm", uuid.New(), nil)
+			return e.Enqueue(context.Background(), nil, "conversation.create.dm", convID, nil)
 		},
 	}
 
@@ -195,6 +190,9 @@ func TestSwipe_MutualMatch_EnqueuesConversationCreateDM(t *testing.T) {
 	assert.True(t, resp.Matched, "response must have Matched=true")
 	assert.NotNil(t, resp.MatchID, "response must have a non-nil MatchID")
 	assert.NotNil(t, resp.ConversationID, "response must have a non-nil ConversationID")
+
+	require.NotNil(t, capturedMatch, "CreateMatchWithOutbox must have been called")
+	assert.NotNil(t, capturedMatch.ConversationID, "match passed to CreateMatchWithOutbox must have ConversationID set")
 
 	require.Len(t, enqueuer.calls, 1, "Enqueue must be called exactly once")
 	assert.Equal(t, "conversation.create.dm", enqueuer.calls[0].eventType)
@@ -230,7 +228,7 @@ func TestSwipe_NoMatch_NoEnqueue(t *testing.T) {
 // TestSwipe_IdempotentRematch_NoSecondEnqueue verifies the re-match guard:
 // when a match for the canonically-ordered pair already exists (FindMatch
 // returns non-nil), Swipe returns the existing match WITHOUT inserting a second
-// match/conversation row or enqueueing a second conversation.create.dm event.
+// match row or enqueueing a second conversation.create.dm event.
 // This prevents duplicate Supabase provisioning when the same pair re-swipes.
 func TestSwipe_IdempotentRematch_NoSecondEnqueue(t *testing.T) {
 	swiperID := uuid.New()
@@ -246,7 +244,7 @@ func TestSwipe_IdempotentRematch_NoSecondEnqueue(t *testing.T) {
 		findMatch: func(_ context.Context, _, _ uuid.UUID) (*Match, error) {
 			return &Match{ID: existingMatchID}, nil // a match already exists
 		},
-		createMatchWithOutbox: func(_ context.Context, _ *Match, _ *Conversation, _ OutboxEnqueuer, _, _ uuid.UUID) error {
+		createMatchWithOutbox: func(_ context.Context, _ *Match, _ uuid.UUID, _ OutboxEnqueuer, _, _ uuid.UUID) error {
 			createMatchWithOutboxCalled = true
 			return nil
 		},
@@ -264,7 +262,7 @@ func TestSwipe_IdempotentRematch_NoSecondEnqueue(t *testing.T) {
 	require.NotNil(t, resp.MatchID)
 	assert.Equal(t, existingMatchID, *resp.MatchID, "must return the existing match id")
 	assert.False(t, createMatchWithOutboxCalled,
-		"re-match guard must not create a second match/conversation")
+		"re-match guard must not create a second match")
 	assert.Empty(t, enqueuer.calls,
 		"re-match guard must not enqueue a second conversation.create.dm")
 }
@@ -281,7 +279,7 @@ func TestSwipe_NilEnqueuer_DoesNotPanic(t *testing.T) {
 		},
 	}
 
-	// nil enqueuer — service must not panic and must fall back to legacy writes.
+	// nil enqueuer — service must not panic and must fall back to match-only create.
 	svc := NewService(repo, &fakeUserRepository{}, nil, nil, minimalConfig())
 
 	assert.NotPanics(t, func() {
@@ -307,7 +305,7 @@ func TestSwipe_MatchRepoError_Propagates(t *testing.T) {
 		findReverseSwipe: func(_ context.Context, _, _ uuid.UUID, _ []string) (*Swipe, error) {
 			return &Swipe{ID: uuid.New(), SwiperID: targetID, TargetID: swiperID, Action: "like"}, nil
 		},
-		createMatchWithOutbox: func(_ context.Context, _ *Match, _ *Conversation, _ OutboxEnqueuer, _, _ uuid.UUID) error {
+		createMatchWithOutbox: func(_ context.Context, _ *Match, _ uuid.UUID, _ OutboxEnqueuer, _, _ uuid.UUID) error {
 			return wantErr
 		},
 	}

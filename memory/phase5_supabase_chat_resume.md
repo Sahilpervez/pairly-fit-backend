@@ -2,7 +2,7 @@
 
 **Purpose:** self-contained continuation point for cross-session Phase 5 work. Read this FIRST in any new session that picks up Phase 5.
 
-**Last updated:** 2026-06-13 (B6 booking→coach_dm provisioning implemented, hardened, smoke-tested — uncommitted).
+**Last updated:** 2026-06-14 (B8 — legacy chat removal — implemented, trace-hardened zero-defect, live-smoke PASS; committing now. **Phase 5 complete.**)
 
 ---
 
@@ -20,8 +20,8 @@
 | **B4.5 — Asymmetric JWT (ES256 + JWKS)** | ✅ IMPL+HARDEN+SMOKE DONE (uncommitted) | quill → forge → claude (deprecation fix) → trace → claude (OIDC discovery fix + smoke) | spec at docs/phase5-b4.5-asymmetric-jwt-spec.md; see B4.5 block below |
 | **B5 — Match → conversation provisioning (dm)** | ✅ IMPL+HARDEN+SMOKE DONE (uncommitted) | quill → forge → claude (3 spec bug fixes) → trace → claude (security fix + smoke) | spec at docs/phase5-b5-spec.md; see B5 block below |
 | **B6 — Booking → coach_dm provisioning** | ✅ IMPL+HARDEN+SMOKE DONE (uncommitted) | quill → forge → trace (zero defects) → claude (smoke) | spec at docs/phase5-b6-spec.md; see B6 block below |
-| B7 — Presence (chat_presence FCM filter) | ⏳ pending | quill → forge | depends on B3, B5 |
-| B8 — Legacy chat removal | ⏳ pending | quill → forge | LAST step; depends on B5 + B6 verified |
+| **B7 — Presence (chat_presence FCM filter)** | ✅ IMPL+UNIT+SMOKE DONE (code committed in B3 df402c9) | built ahead by forge during B3; live smoke by claude | live presence smoke PASS 2026-06-13 — see B7 block below |
+| **B8 — Legacy chat removal (hard cutover)** | ✅ IMPL+HARDEN+SMOKE DONE | quill → forge → trace (zero defects) → claude (smoke) | spec at docs/phase5-b8-spec.md; see B8 block below. **Phase 5 done.** |
 
 ---
 
@@ -504,4 +504,106 @@ Booking → coach_dm conversation provisioning. Confirm provisions, Cancel archi
 - Cancel pending → HTTP 200, conv_id NULL, no archive row ✓.
 - Complete → HTTP 200, outbox count unchanged, deleted_at stays null ✓.
 - Dev shortcut: promote provider via `UPDATE users SET role='coach'` then re-login (JWT carries role).
-- Remaining: B7 (presence), B8 (legacy chat removal).
+- Remaining: B8 (legacy chat removal).
+
+---
+
+## B7 — Presence — ALREADY COMPLETE (no separate work; landed in B3 df402c9)
+
+Investigated 2026-06-13 when picking up "B7 — presence." The full webhook decision tree
+— including the presence skip and the last_seen_at backup — was built ahead by forge during
+B3 and committed in `df402c9`. Nothing new to implement.
+
+### What's already in place (all committed, building, green)
+- **Table + RLS + realtime:** `chat_presence` table (`20260525000001` baseline), RLS policies
+  (`20260525000002`), realtime publication membership (`20260528000002`). No new migration needed.
+- **Client probe:** `internal/supabase/client.go:271` `IsPresent(ctx, conversationID, userID)` →
+  `GET /rest/v1/chat_presence?...&joined_at=gte.<5m ago>&limit=1` with service_role apikey.
+- **Trigger payload:** `20260526000002_message_webhook_trigger.sql` resolves `v_recipient_id` from
+  `chat_participants` and includes `recipient_id` in the JSON body (design §E.6 chosen option).
+- **Decision tree:** `internal/notification/service.go` `HandleNewMessageWebhook` — Step 2 presence
+  (`s.presence.IsPresent`, fail-open on error), Step 3 last_seen_at <90s (`repo.GetLastSeenAt`),
+  Step 4 feed row, Step 5 no-tokens skip, Step 6 FCM dispatch. `PresenceChecker` consumer-local
+  interface (`service.go:16`) wired to the real `supabaseClient` at `cmd/api/main.go:164`.
+- **Unit coverage:** `internal/notification/webhook_test.go` — `TestHandleWebhook_PresenceTrue_SkipFCM`,
+  `TestHandleWebhook_LastSeenRecent_SkipFCM`, `TestHandleWebhook_NoTokens_SkipFCM`,
+  `TestHandleWebhook_Dispatch`, `TestHandleWebhook_PresenceError_FailOpen`,
+  `TestHandleWebhook_FeedRowWrittenBeforeTokenCheck`. All pass.
+
+### Live presence smoke (2026-06-13) — ALL PASS
+Ran the design §B7 exit test against **live Supabase** (project `zhuqlquisogwhnlpnrwx`, awake).
+Method: real `cmd/api` bound to live Supabase + an isolated docker App PG on :5433 (migrated, recipient
+`f12f895b…` seeded with a device token and `last_seen_at = now()-1h` so recency doesn't mask the result).
+Drove the webhook with a correctly-HMAC-signed POST standing in for pg_net (the trigger's
+recipient-resolution + HMAC + pg_net POST are already proven in B3/B5/B6; the tunnel/Vault is pure
+plumbing). Toggled `chat_presence` rows in Supabase via service_role between cases. Asserted on the
+`notifications` feed-row count — deterministic because the presence/last_seen skip branches return
+**before** the Step-4 feed-row insert, while dispatch writes one. Each POST used a fresh `message_id`
+to avoid the idempotency cache.
+
+| Case | chat_presence | HTTP | notifications | Branch proven |
+|---|---|---|---|---|
+| A | fresh row (`joined_at = now()`) | 200 | 0 | presence skip — log `"recipient present, skipping FCM"` |
+| B | no row | 200 | 1 | dispatch (real `IsPresent` → false) |
+| C | stale row (`joined_at = now()-10m`) | 200 | 2 | dispatch — `joined_at >= now()-5m` filter excluded the stale row |
+
+Case C is the key live-only proof: a stale presence row does **not** suppress the push, validating the
+real PostgREST `IsPresent` query string + 5-minute freshness filter against hosted Supabase. Route note:
+the webhook is mounted under the `/api/v1` prefix → `POST /api/v1/internal/webhooks/supabase/new-message`.
+Teardown: API stopped, docker :5433 PG removed, Supabase `chat_presence` cleaned (count `*/0`).
+
+**B7 is fully closed — implementation, unit tests, and live smoke all green. Only B8 remains.**
+
+---
+
+## B8 — Legacy chat removal / hard cutover (2026-06-14)
+
+Final Phase 5 step. App-PG no longer owns chat — chat lives in Supabase; local Postgres only mirrors
+`conversation_id` for outbox event emission. Hard cutover, **no feature flag**.
+
+### What landed
+- **DELETED** `internal/chat/` (dto, handler, model, repository, service) — the legacy local chat domain.
+- **Migrations** (App-PG, golang-migrate via `cmd/migrate`):
+  - `000015_add_match_conversation_id` — up: `ALTER TABLE matches ADD COLUMN conversation_id UUID` (nullable —
+    legacy matches may have none) + backfill `UPDATE matches SET conversation_id = c.id FROM conversations c
+    WHERE c.match_id = matches.id` (runs **while `conversations` still exists**, i.e. before 000016). down: DROP COLUMN.
+  - `000016_drop_legacy_chat_tables` — up: `-- approved-destructive` marker (line 2) + DROP TABLE IF EXISTS in FK
+    order `message_reads → messages → conversations`. down: recreate the 3 tables **byte-identical to 000006**
+    (trace verified via diff: columns, types, FKs, ON DELETE CASCADE, indexes, supabase_realtime publication block).
+- `internal/match` — Match gains `ConversationID *uuid.UUID`; old `Conversation` struct removed; `GetMatches` LEFT JOIN
+  dropped; `MessagePreview`/`Preview` removed (**BREAKING: no `preview` key in GET /api/v1/matches**); `Unmatch` reads
+  `m.ConversationID` directly (nil-guard preserved → no archive event for legacy null-conversation matches).
+- `internal/discovery` — Match gains `ConversationID`; `Conversation` struct + `CreateConversation` removed;
+  `CreateMatchWithOutbox(conv *Conversation)` → `(convID uuid.UUID)`, no local conversations write; Swipe sets
+  `match.ConversationID = &convID`.
+- `cmd/api/main.go` — chat import + chatRepo/chatSvc/chatH wiring removed (chatadmin presign retained).
+- `docs/swagger.{json,yaml}` + `docs/docs.go` regenerated — no `/conversations` or `/messages` CRUD, no MessagePreview;
+  chatadmin presign endpoint retained.
+
+### Trace hardening (zero defects, no code changes)
+`go build/vet/test ./... -race` all exit 0. No surviving live refs to deleted symbols. 000016 down == 000006 (diff-clean).
+Note: the CI destructive-migration gate (`.github/workflows/supabase-migrate.yml`) scans `supabase/migrations/` only —
+B8's destructive migration is in `migrations/` (App-PG, a different DB/migration system), so the gate neither blocks nor
+needs to; the `-- approved-destructive` marker is harmless convention. Swipe→conversation_id and unmatch-null-conversation
+no-archive both already unit-covered (`TestSwipe_MutualMatch_EnqueuesConversationCreateDM`, `TestUnmatch_NoConversation_SkipsEnqueue`).
+
+### Live smoke — local docker stack (App-PG), 2026-06-14, ALL PASS
+Stack brought up with migrations auto-applied; api preflight `version=16`. (Host 5432 occupied → dropped the postgres
+host port via the existing override's `ports: !reset []`, used `docker compose exec` for psql; firebase secret temporarily
+0644 to let the non-root container read it, restored 0600 at teardown.)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Migrate to 000016: legacy tables gone, `matches.conversation_id uuid` nullable, version 16 clean | ✅ |
+| 2 | Mutual swipe (A♥B, B♥A) → `matched:true` + `conversation_id` returned | ✅ |
+| 2 | DB chain consistent: matches.conversation_id == outbox `conversation.create.dm` aggregate_id == payload.conversation_id == returned id; exactly 1 event; no conversations row (table gone) | ✅ |
+| 3 | `GET /api/v1/matches` → 200, keys `created_at,id,other_user,user_a_id,user_b_id` — no `preview`/`last_message_at`/`last_message_text` | ✅ |
+| 4 | Unmatch (conversation_id set) → 204 + exactly one `conversation.archive` event | ✅ |
+| 5 | Unmatch legacy match (conversation_id NULL) → 204, archive count unchanged (no spurious event), row soft-deleted | ✅ |
+| 6 | 000016 down SQL runs clean under `BEGIN…ROLLBACK` + ON_ERROR_STOP → recreates 3 tables, real schema untouched | ✅ |
+
+Teardown: `docker compose down`; firebase secret restored 0600; override restored to original commented state.
+
+**Phase 5 is COMPLETE.** All sub-phases B1–B8 implemented, hardened, and live-smoked. Remaining parked follow-ups
+(not blockers): repo-wide goimports cleanup commit; post-deploy removal of the now-unused `SUPABASE_JWT_SECRET` config
+field + stale HS256 Swagger doc-strings.

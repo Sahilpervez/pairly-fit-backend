@@ -21,14 +21,15 @@ type DiscoveryRepository interface {
 	IncrementSwipes(ctx context.Context, userID uuid.UUID, day time.Time, isSuperlike bool) error
 	FindMatch(ctx context.Context, userAID, userBID uuid.UUID) (*Match, error)
 	CreateMatch(ctx context.Context, match *Match) error
-	CreateConversation(ctx context.Context, conv *Conversation) error
-	// CreateMatchWithOutbox inserts the match row, the legacy local conversations
-	// row, and an outbox event atomically in a single gorm transaction.
+	// CreateMatchWithOutbox inserts the match row and an outbox event atomically
+	// in a single gorm transaction. The match must have ConversationID set before
+	// calling this method. convID is the pre-allocated conversation UUID shared by
+	// the match row and the Supabase provisioning payload.
 	// userAID and userBID are the canonically-ordered participant IDs.
 	CreateMatchWithOutbox(
 		ctx      context.Context,
 		match    *Match,
-		conv     *Conversation,
+		convID   uuid.UUID,
 		enqueuer OutboxEnqueuer,
 		userAID  uuid.UUID,
 		userBID  uuid.UUID,
@@ -167,10 +168,6 @@ func (r *PGRepository) CreateMatch(ctx context.Context, match *Match) error {
 	return r.db.WithContext(ctx).Create(match).Error
 }
 
-func (r *PGRepository) CreateConversation(ctx context.Context, conv *Conversation) error {
-	return r.db.WithContext(ctx).Create(conv).Error
-}
-
 func (r *PGRepository) GetBoost(ctx context.Context, userID uuid.UUID) (*Boost, error) {
 	var boost Boost
 	err := r.db.WithContext(ctx).
@@ -202,32 +199,28 @@ func (r *PGRepository) GetActiveBoostedUserIDs(ctx context.Context) ([]uuid.UUID
 	return ids, nil
 }
 
-// CreateMatchWithOutbox inserts the match row, the legacy local conversations row,
+// CreateMatchWithOutbox inserts the match row (with ConversationID already set)
 // and a conversation.create.dm outbox event atomically in one gorm transaction.
-// The conv.ID must be pre-allocated by the caller before opening the transaction
-// so the same UUID is used for both the legacy conversations row and the Supabase
-// conversations row provisioned by the outbox worker.
+// convID must be pre-allocated by the caller and match match.ConversationID so
+// the same UUID is used for both the matches row and the Supabase conversation
+// provisioned by the outbox worker.
 func (r *PGRepository) CreateMatchWithOutbox(
-	ctx context.Context,
-	match *Match,
-	conv *Conversation,
+	ctx     context.Context,
+	match   *Match,
+	convID  uuid.UUID,
 	enqueuer OutboxEnqueuer,
 	userAID uuid.UUID,
 	userBID uuid.UUID,
 ) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// 1. Insert match row.
+		// 1. Insert match row (ConversationID is already set on the struct).
 		if err := tx.Create(match).Error; err != nil {
 			return err
 		}
-		// 2. Insert legacy local conversations row (kept until B8).
-		if err := tx.Create(conv).Error; err != nil {
-			return err
-		}
-		// 3. Enqueue conversation.create.dm atomically.
-		return enqueuer.Enqueue(ctx, tx, "conversation.create.dm", conv.ID,
+		// 2. Enqueue conversation.create.dm atomically.
+		return enqueuer.Enqueue(ctx, tx, "conversation.create.dm", convID,
 			outbox.ConversationCreateDMPayload{
-				ConversationID: conv.ID,
+				ConversationID: convID,
 				MatchID:        match.ID,
 				UserAID:        userAID,
 				UserBID:        userBID,

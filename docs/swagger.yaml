@@ -192,6 +192,9 @@ definitions:
     properties:
       client_id:
         type: string
+      conversation_id:
+        description: set after Confirm; absent otherwise
+        type: string
       created_at:
         type: string
       currency:
@@ -249,72 +252,42 @@ definitions:
       url:
         type: string
     type: object
-  internal_chat.ConversationResponse:
-    properties:
-      id:
-        type: string
-      last_message:
-        $ref: '#/definitions/internal_chat.MessageResponse'
-      last_message_at:
-        type: string
-      match_id:
-        type: string
-      other_user_id:
-        type: string
-    type: object
-  internal_chat.MarkReadRequest:
-    properties:
-      up_to_message_id:
-        type: string
-    required:
-    - up_to_message_id
-    type: object
-  internal_chat.MessageResponse:
-    properties:
-      body:
-        type: string
-      conversation_id:
-        type: string
-      created_at:
-        type: string
-      deleted_at:
-        type: string
-      id:
-        type: string
-      kind:
-        type: string
-      sender_id:
-        type: string
-    type: object
-  internal_chat.SendMessageRequest:
-    properties:
-      body:
-        type: string
-      kind:
-        enum:
-        - text
-        - image
-        - gif
-        type: string
-    required:
-    - body
-    - kind
-    type: object
-  internal_chat.UploadURLResponse:
-    properties:
-      host:
-        type: string
-      key:
-        type: string
-      url:
-        type: string
-    type: object
-  internal_chat.uploadReq:
+  internal_chatadmin.PresignAttachmentUploadRequest:
     properties:
       content_type:
+        description: |-
+          ContentType must be one of the four allowed image MIME types.
+          binding:"required" is checked by gin's ShouldBindJSON (missing field → 400).
+          validate:"oneof=..." is checked by validator.Validate (wrong value → 422).
+        enum:
+        - image/jpeg
+        - image/png
+        - image/webp
+        - image/gif
         type: string
     required:
     - content_type
+    type: object
+  internal_chatadmin.PresignAttachmentUploadResponse:
+    properties:
+      attachment_key:
+        description: |-
+          AttachmentKey is the storage key (chat/<conv_id>/<msg_id>.<ext>).
+          Mobile passes this as `attachment_key` when inserting the messages row.
+        type: string
+      expires_in:
+        description: ExpiresIn is the number of seconds until the presigned URL expires
+          (3600).
+        type: integer
+      message_id:
+        description: |-
+          MessageID is the pre-generated UUID for the messages row.
+          Mobile uses this as the messages row's `id` on INSERT.
+        type: string
+      upload_url:
+        description: UploadURL is the presigned PUT URL. Mobile PUTs bytes directly
+          here.
+        type: string
     type: object
   internal_discovery.BoostRequest:
     properties:
@@ -367,6 +340,9 @@ definitions:
     type: object
   internal_discovery.SwipeResponse:
     properties:
+      conversation_id:
+        description: set only when Matched==true
+        type: string
       match_id:
         type: string
       matched:
@@ -2035,99 +2011,33 @@ paths:
       summary: List my bookings
       tags:
       - booking
-  /conversations:
-    get:
-      description: Returns all active (non-unmatched) conversations for the authenticated
-        user, newest activity first.
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            items:
-              $ref: '#/definitions/internal_chat.ConversationResponse'
-            type: array
-        "401":
-          description: Unauthorized
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-      security:
-      - BearerAuth: []
-      summary: List conversations
-      tags:
-      - chat
-  /conversations/{id}/messages:
-    get:
-      description: Returns paginated messages for a conversation, newest first.
-      parameters:
-      - description: Conversation ID (UUID)
-        in: path
-        name: id
-        required: true
-        type: string
-      - description: Max items (1-100, default 30)
-        in: query
-        name: limit
-        type: integer
-      - description: Pagination offset
-        in: query
-        name: offset
-        type: integer
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            items:
-              $ref: '#/definitions/internal_chat.MessageResponse'
-            type: array
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-        "401":
-          description: Unauthorized
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-        "403":
-          description: Forbidden
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-      security:
-      - BearerAuth: []
-      summary: List messages
-      tags:
-      - chat
+  /conversations/{id}/attachments/presign:
     post:
       consumes:
       - application/json
-      description: Sends a message in a conversation. Returns the created message
-        immediately; push notification fires non-blocking.
+      description: |-
+        Returns a presigned URL for uploading an image attachment to Supabase Storage.
+        Mobile PUTs bytes directly to upload_url; the returned message_id is used as
+        the messages row id when mobile POSTs to Supabase PostgREST.
       parameters:
       - description: Conversation ID (UUID)
         in: path
         name: id
         required: true
         type: string
-      - description: Message payload
+      - description: Presign request
         in: body
         name: body
         required: true
         schema:
-          $ref: '#/definitions/internal_chat.SendMessageRequest'
+          $ref: '#/definitions/internal_chatadmin.PresignAttachmentUploadRequest'
       produces:
       - application/json
       responses:
-        "201":
-          description: Created
+        "200":
+          description: OK
           schema:
-            $ref: '#/definitions/internal_chat.MessageResponse'
+            $ref: '#/definitions/internal_chatadmin.PresignAttachmentUploadResponse'
         "400":
           description: Bad Request
           schema:
@@ -2138,107 +2048,19 @@ paths:
             $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
         "403":
           description: Forbidden
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-        "404":
-          description: Not Found
           schema:
             $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
         "422":
           description: Unprocessable Entity
           schema:
             $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-      security:
-      - BearerAuth: []
-      summary: Send message
-      tags:
-      - chat
-  /conversations/{id}/read:
-    post:
-      consumes:
-      - application/json
-      description: Idempotently marks all messages up to and including up_to_message_id
-        as read. Returns 204 on success or if already read.
-      parameters:
-      - description: Conversation ID (UUID)
-        in: path
-        name: id
-        required: true
-        type: string
-      - description: Mark-read payload
-        in: body
-        name: body
-        required: true
-        schema:
-          $ref: '#/definitions/internal_chat.MarkReadRequest'
-      responses:
-        "204":
-          description: No Content
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-        "401":
-          description: Unauthorized
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-        "403":
-          description: Forbidden
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-        "404":
-          description: Not Found
+        "500":
+          description: Internal Server Error
           schema:
             $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
       security:
       - BearerAuth: []
-      summary: Mark messages as read
-      tags:
-      - chat
-  /conversations/{id}/upload:
-    post:
-      consumes:
-      - application/json
-      description: Returns a presigned upload URL for an image attachment. Bytes are
-        never proxied through the API.
-      parameters:
-      - description: Conversation ID (UUID)
-        in: path
-        name: id
-        required: true
-        type: string
-      - description: Upload request payload
-        in: body
-        name: body
-        required: true
-        schema:
-          $ref: '#/definitions/internal_chat.uploadReq'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/internal_chat.UploadURLResponse'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-        "401":
-          description: Unauthorized
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-        "403":
-          description: Forbidden
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-      security:
-      - BearerAuth: []
-      summary: Presign upload URL
+      summary: Presign attachment upload URL
       tags:
       - chat
   /diet-plans:

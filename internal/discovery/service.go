@@ -329,36 +329,29 @@ func (s *Service) Swipe(ctx context.Context, swiperID uuid.UUID, req SwipeReques
 				return &SwipeResponse{Matched: true, MatchID: &existing.ID}, nil
 			}
 
-			match := &Match{
-				ID:      uuid.New(),
-				UserAID: userAID,
-				UserBID: userBID,
-			}
-
 			// Allocate conversation_id before the transaction so the same UUID
-			// is shared by the legacy local conversations row AND the Supabase
-			// conversations row provisioned by the outbox worker.
+			// is stored on the match row AND used in the Supabase provisioning
+			// payload sent by the outbox worker.
 			convID := uuid.New()
-			conv := &Conversation{
-				ID:      convID,
-				MatchID: match.ID,
+			match := &Match{
+				ID:             uuid.New(),
+				UserAID:        userAID,
+				UserBID:        userBID,
+				ConversationID: &convID,
 			}
 
 			if s.enqueuer != nil {
-				// Transactional path: match + legacy conversation + outbox event
-				// all commit atomically.
+				// Transactional path: match (with conversation_id set) + outbox
+				// event all commit atomically.
 				if err := s.repo.CreateMatchWithOutbox(
-					ctx, match, conv, s.enqueuer, userAID, userBID,
+					ctx, match, convID, s.enqueuer, userAID, userBID,
 				); err != nil {
 					return nil, err
 				}
 			} else {
 				// Soft-fail path: no enqueuer injected (e.g. tests that don't
-				// need outbox). Fall back to the legacy non-transactional writes.
+				// need outbox). Fall back to match-only create.
 				if err := s.repo.CreateMatch(ctx, match); err != nil {
-					return nil, err
-				}
-				if err := s.repo.CreateConversation(ctx, conv); err != nil {
 					return nil, err
 				}
 			}

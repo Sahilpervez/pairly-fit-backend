@@ -16,18 +16,15 @@ type MatchRepository interface {
 	// inside a service-owned transaction to atomically update the match row and
 	// enqueue the conversation.archive outbox event.
 	UnmatchTx(ctx context.Context, tx *gorm.DB, matchID uuid.UUID, by uuid.UUID) error
-	GetConversationByMatchID(ctx context.Context, matchID uuid.UUID) (*Conversation, error)
 }
 
-// MatchWithPreview holds a match plus its conversation preview and other user info.
+// MatchWithPreview holds a match plus other user info.
 type MatchWithPreview struct {
 	Match
 	OtherUserID    uuid.UUID
 	OtherUserName  string
 	OtherUserPhoto string
 	OtherUserFit   string
-	LastMessageAt  *string
-	LastMessageText *string
 }
 
 // PGRepository is the PostgreSQL implementation of MatchRepository.
@@ -50,17 +47,15 @@ func (r *PGRepository) GetMatches(ctx context.Context, userID uuid.UUID) ([]Matc
 			matches.id,
 			matches.user_a_id,
 			matches.user_b_id,
+			matches.conversation_id,
 			matches.created_at,
 			matches.unmatched_at,
 			matches.unmatched_by,
 			CASE WHEN matches.user_a_id = ? THEN matches.user_b_id ELSE matches.user_a_id END as other_user_id,
-			conversations.last_message_at,
 			'' as other_user_name,
 			'' as other_user_photo,
-			'' as other_user_fitness_level,
-			'' as last_message_text
+			'' as other_user_fitness_level
 		`, userID).
-		Joins("LEFT JOIN conversations ON conversations.match_id = matches.id").
 		Where("(matches.user_a_id = ? OR matches.user_b_id = ?) AND matches.unmatched_at IS NULL", userID, userID).
 		Order("matches.created_at DESC").
 		Scan(&matches).Error
@@ -97,16 +92,4 @@ func (r *PGRepository) UnmatchTx(ctx context.Context, tx *gorm.DB, matchID uuid.
 			"unmatched_at": gorm.Expr("NOW()"),
 			"unmatched_by": by,
 		}).Error
-}
-
-func (r *PGRepository) GetConversationByMatchID(ctx context.Context, matchID uuid.UUID) (*Conversation, error) {
-	var conv Conversation
-	err := r.db.WithContext(ctx).Where("match_id = ?", matchID).First(&conv).Error
-	if err != nil {
-		if err == gorm.ErrRecordNotFound {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return &conv, nil
 }

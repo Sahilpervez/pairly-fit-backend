@@ -2015,119 +2015,14 @@ const docTemplate = `{
                 }
             }
         },
-        "/conversations": {
-            "get": {
-                "security": [
-                    {
-                        "BearerAuth": []
-                    }
-                ],
-                "description": "Returns all active (non-unmatched) conversations for the authenticated user, newest activity first.",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "chat"
-                ],
-                "summary": "List conversations",
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "type": "array",
-                            "items": {
-                                "$ref": "#/definitions/internal_chat.ConversationResponse"
-                            }
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
-                        }
-                    }
-                }
-            }
-        },
-        "/conversations/{id}/messages": {
-            "get": {
-                "security": [
-                    {
-                        "BearerAuth": []
-                    }
-                ],
-                "description": "Returns paginated messages for a conversation, newest first.",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "chat"
-                ],
-                "summary": "List messages",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Conversation ID (UUID)",
-                        "name": "id",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "type": "integer",
-                        "description": "Max items (1-100, default 30)",
-                        "name": "limit",
-                        "in": "query"
-                    },
-                    {
-                        "type": "integer",
-                        "description": "Pagination offset",
-                        "name": "offset",
-                        "in": "query"
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "type": "array",
-                            "items": {
-                                "$ref": "#/definitions/internal_chat.MessageResponse"
-                            }
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
-                        }
-                    }
-                }
-            },
+        "/conversations/{id}/attachments/presign": {
             "post": {
                 "security": [
                     {
                         "BearerAuth": []
                     }
                 ],
-                "description": "Sends a message in a conversation. Returns the created message immediately; push notification fires non-blocking.",
+                "description": "Returns a presigned URL for uploading an image attachment to Supabase Storage.\nMobile PUTs bytes directly to upload_url; the returned message_id is used as\nthe messages row id when mobile POSTs to Supabase PostgREST.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2137,7 +2032,7 @@ const docTemplate = `{
                 "tags": [
                     "chat"
                 ],
-                "summary": "Send message",
+                "summary": "Presign attachment upload URL",
                 "parameters": [
                     {
                         "type": "string",
@@ -2147,20 +2042,20 @@ const docTemplate = `{
                         "required": true
                     },
                     {
-                        "description": "Message payload",
+                        "description": "Presign request",
                         "name": "body",
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/internal_chat.SendMessageRequest"
+                            "$ref": "#/definitions/internal_chatadmin.PresignAttachmentUploadRequest"
                         }
                     }
                 ],
                 "responses": {
-                    "201": {
-                        "description": "Created",
+                    "200": {
+                        "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/internal_chat.MessageResponse"
+                            "$ref": "#/definitions/internal_chatadmin.PresignAttachmentUploadResponse"
                         }
                     },
                     "400": {
@@ -2177,12 +2072,6 @@ const docTemplate = `{
                     },
                     "403": {
                         "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
                         "schema": {
                             "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
                         }
@@ -2192,137 +2081,9 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
                         }
-                    }
-                }
-            }
-        },
-        "/conversations/{id}/read": {
-            "post": {
-                "security": [
-                    {
-                        "BearerAuth": []
-                    }
-                ],
-                "description": "Idempotently marks all messages up to and including up_to_message_id as read. Returns 204 on success or if already read.",
-                "consumes": [
-                    "application/json"
-                ],
-                "tags": [
-                    "chat"
-                ],
-                "summary": "Mark messages as read",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Conversation ID (UUID)",
-                        "name": "id",
-                        "in": "path",
-                        "required": true
                     },
-                    {
-                        "description": "Mark-read payload",
-                        "name": "body",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/internal_chat.MarkReadRequest"
-                        }
-                    }
-                ],
-                "responses": {
-                    "204": {
-                        "description": "No Content"
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
-                        }
-                    }
-                }
-            }
-        },
-        "/conversations/{id}/upload": {
-            "post": {
-                "security": [
-                    {
-                        "BearerAuth": []
-                    }
-                ],
-                "description": "Returns a presigned upload URL for an image attachment. Bytes are never proxied through the API.",
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "chat"
-                ],
-                "summary": "Presign upload URL",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Conversation ID (UUID)",
-                        "name": "id",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "description": "Upload request payload",
-                        "name": "body",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/internal_chat.uploadReq"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/internal_chat.UploadURLResponse"
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
+                    "500": {
+                        "description": "Internal Server Error",
                         "schema": {
                             "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
                         }
@@ -3512,6 +3273,10 @@ const docTemplate = `{
                 "client_id": {
                     "type": "string"
                 },
+                "conversation_id": {
+                    "description": "set after Confirm; absent otherwise",
+                    "type": "string"
+                },
                 "created_at": {
                     "type": "string"
                 },
@@ -3596,104 +3361,41 @@ const docTemplate = `{
                 }
             }
         },
-        "internal_chat.ConversationResponse": {
-            "type": "object",
-            "properties": {
-                "id": {
-                    "type": "string"
-                },
-                "last_message": {
-                    "$ref": "#/definitions/internal_chat.MessageResponse"
-                },
-                "last_message_at": {
-                    "type": "string"
-                },
-                "match_id": {
-                    "type": "string"
-                },
-                "other_user_id": {
-                    "type": "string"
-                }
-            }
-        },
-        "internal_chat.MarkReadRequest": {
-            "type": "object",
-            "required": [
-                "up_to_message_id"
-            ],
-            "properties": {
-                "up_to_message_id": {
-                    "type": "string"
-                }
-            }
-        },
-        "internal_chat.MessageResponse": {
-            "type": "object",
-            "properties": {
-                "body": {
-                    "type": "string"
-                },
-                "conversation_id": {
-                    "type": "string"
-                },
-                "created_at": {
-                    "type": "string"
-                },
-                "deleted_at": {
-                    "type": "string"
-                },
-                "id": {
-                    "type": "string"
-                },
-                "kind": {
-                    "type": "string"
-                },
-                "sender_id": {
-                    "type": "string"
-                }
-            }
-        },
-        "internal_chat.SendMessageRequest": {
-            "type": "object",
-            "required": [
-                "body",
-                "kind"
-            ],
-            "properties": {
-                "body": {
-                    "type": "string"
-                },
-                "kind": {
-                    "type": "string",
-                    "enum": [
-                        "text",
-                        "image",
-                        "gif"
-                    ]
-                }
-            }
-        },
-        "internal_chat.UploadURLResponse": {
-            "type": "object",
-            "properties": {
-                "host": {
-                    "type": "string"
-                },
-                "key": {
-                    "type": "string"
-                },
-                "url": {
-                    "type": "string"
-                }
-            }
-        },
-        "internal_chat.uploadReq": {
+        "internal_chatadmin.PresignAttachmentUploadRequest": {
             "type": "object",
             "required": [
                 "content_type"
             ],
             "properties": {
                 "content_type": {
+                    "description": "ContentType must be one of the four allowed image MIME types.\nbinding:\"required\" is checked by gin's ShouldBindJSON (missing field → 400).\nvalidate:\"oneof=...\" is checked by validator.Validate (wrong value → 422).",
+                    "type": "string",
+                    "enum": [
+                        "image/jpeg",
+                        "image/png",
+                        "image/webp",
+                        "image/gif"
+                    ]
+                }
+            }
+        },
+        "internal_chatadmin.PresignAttachmentUploadResponse": {
+            "type": "object",
+            "properties": {
+                "attachment_key": {
+                    "description": "AttachmentKey is the storage key (chat/\u003cconv_id\u003e/\u003cmsg_id\u003e.\u003cext\u003e).\nMobile passes this as ` + "`" + `attachment_key` + "`" + ` when inserting the messages row.",
+                    "type": "string"
+                },
+                "expires_in": {
+                    "description": "ExpiresIn is the number of seconds until the presigned URL expires (3600).",
+                    "type": "integer"
+                },
+                "message_id": {
+                    "description": "MessageID is the pre-generated UUID for the messages row.\nMobile uses this as the messages row's ` + "`" + `id` + "`" + ` on INSERT.",
+                    "type": "string"
+                },
+                "upload_url": {
+                    "description": "UploadURL is the presigned PUT URL. Mobile PUTs bytes directly here.",
                     "type": "string"
                 }
             }
@@ -3774,6 +3476,10 @@ const docTemplate = `{
         "internal_discovery.SwipeResponse": {
             "type": "object",
             "properties": {
+                "conversation_id": {
+                    "description": "set only when Matched==true",
+                    "type": "string"
+                },
                 "match_id": {
                     "type": "string"
                 },

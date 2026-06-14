@@ -36,7 +36,6 @@ import (
 	"github.com/pairly/fit-backend/internal/admin"
 	"github.com/pairly/fit-backend/internal/auth"
 	"github.com/pairly/fit-backend/internal/booking"
-	"github.com/pairly/fit-backend/internal/chat"
 	"github.com/pairly/fit-backend/internal/chatadmin"
 	"github.com/pairly/fit-backend/internal/email"
 	"github.com/pairly/fit-backend/internal/outbox"
@@ -155,7 +154,6 @@ func main() {
 	nutritionistRepo := nutritionist.NewPGRepository(database)
 	moderationRepo := moderation.NewPGRepository(database)
 	notificationRepo := notification.NewPGRepository(database)
-	chatRepo := chat.NewPGRepository(database)
 	subscriptionRepo := subscription.NewPGRepository(database)
 	bookingRepo := booking.NewPGRepository(database)
 	adminRepo := admin.NewPGRepository(database)
@@ -186,7 +184,6 @@ func main() {
 		&discoveryQuotaAdapter{PGRepository: discoveryRepo, sub: subscriptionSvc},
 		discoveryUsers, matchNotifier, outboxSvc, cfg,
 	)
-	chatSvc := chat.NewService(chatRepo, notifSvc, blob, slogger)
 	chatadminSvc := chatadmin.NewService(supabaseClient, slogger)
 	bookingSvc := booking.NewService(bookingRepo, notifSvc, slogger, outboxSvc, database)
 	nutritionistSvc := nutritionist.NewService(nutritionistRepo, nutritionistUsers, bookingRepo, slogger)
@@ -204,7 +201,6 @@ func main() {
 	coachH := coach.NewHandler(coachSvc)
 	moderationH := moderation.NewHandler(moderationSvc)
 	notificationH := notification.NewHandler(notifSvc, []byte(cfg.Supabase.WebhookSecret))
-	chatH := chat.NewHandler(chatSvc)
 	chatadminH := chatadmin.NewHandler(chatadminSvc)
 	subscriptionH := subscription.NewHandler(subscriptionSvc)
 	bookingH := booking.NewHandler(bookingSvc)
@@ -219,7 +215,7 @@ func main() {
 	})
 
 	srv.RegisterV1Routes(func(rg *gin.RouterGroup) {
-		wireRoutes(rg, jwt, authH, userH, discoveryH, matchH, eventH, qrH, upgradeH, coachH, moderationH, notificationH, chatH, chatadminH, subscriptionH, bookingH, nutritionistH, adminH)
+		wireRoutes(rg, jwt, authH, userH, discoveryH, matchH, eventH, qrH, upgradeH, coachH, moderationH, notificationH, chatadminH, subscriptionH, bookingH, nutritionistH, adminH)
 	})
 
 	srv.RegisterPublicWellKnown(func(rg *gin.RouterGroup) {
@@ -263,7 +259,6 @@ func wireRoutes(
 	coachH *coach.Handler,
 	moderationH *moderation.Handler,
 	notificationH *notification.Handler,
-	chatH *chat.Handler,
 	chatadminH *chatadmin.Handler,
 	subscriptionH *subscription.Handler,
 	bookingH *booking.Handler,
@@ -294,7 +289,6 @@ func wireRoutes(
 	coachH.Register(authed)
 	moderationH.Register(authed)
 	notificationH.Register(authed)
-	chatH.Register(authed)
 	chatadminH.Register(authed)
 	subscriptionH.Register(authed)
 	bookingH.Register(authed)

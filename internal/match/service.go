@@ -89,16 +89,11 @@ func (s *Service) Unmatch(ctx context.Context, matchID, userID uuid.UUID) error 
 		return ErrNotAuthorized
 	}
 
-	// Resolve conversation_id before opening the transaction (read-only).
-	conv, err := s.repo.GetConversationByMatchID(ctx, matchID)
-	if err != nil {
-		return err
-	}
-	// conv may be nil for legacy matches that pre-date B5 or whose conversation
-	// row was never created. In that case, skip the archive event — there is
-	// nothing to archive in Supabase. Unmatch still succeeds.
-	if conv == nil {
-		slog.WarnContext(ctx, "unmatch: no conversation found for match, skipping archive",
+	// Resolve conversation_id from the match row itself (set by B8 migration +
+	// discovery.Service.Swipe). Legacy matches created before migration 000015
+	// will have ConversationID == nil; skip the archive event in that case.
+	if m.ConversationID == nil {
+		slog.WarnContext(ctx, "unmatch: match has no conversation_id, skipping archive",
 			"match_id", matchID)
 	}
 
@@ -113,11 +108,11 @@ func (s *Service) Unmatch(ctx context.Context, matchID, userID uuid.UUID) error 
 		if err := s.repo.UnmatchTx(ctx, tx, matchID, userID); err != nil {
 			return err
 		}
-		// 2. Enqueue conversation.archive if a conversation exists.
-		if conv != nil && s.enqueuer != nil {
-			return s.enqueuer.Enqueue(ctx, tx, "conversation.archive", conv.ID,
+		// 2. Enqueue conversation.archive if the match has a conversation_id.
+		if m.ConversationID != nil && s.enqueuer != nil {
+			return s.enqueuer.Enqueue(ctx, tx, "conversation.archive", *m.ConversationID,
 				ConversationArchivePayload{
-					ConversationID: conv.ID,
+					ConversationID: *m.ConversationID,
 					Reason:         "unmatched",
 				})
 		}
