@@ -38,10 +38,6 @@ type Config struct {
 		ServiceRoleKey string
 		AnonKey        string
 
-		// --- HS256 path (kept for the migration overlap window — see B4.5 §F) ---
-		// Remove in the follow-up commit ~2h post-deploy once all in-flight HS256 tokens expire.
-		JWTSecret string
-
 		// --- ES256 path (B4.5) ---
 		// Inline PEM string — CI/secret-manager escape hatch; takes precedence over path.
 		JWTPrivateKeyPEM string // SUPABASE_JWT_PRIVATE_KEY_PEM
@@ -149,7 +145,6 @@ func Load() (*Config, error) {
 	cfg.Supabase.URL = getEnv("SUPABASE_URL", "")
 	cfg.Supabase.ServiceRoleKey = getEnv("SUPABASE_SERVICE_ROLE_KEY", "")
 	cfg.Supabase.AnonKey = getEnv("SUPABASE_ANON_KEY", "")
-	cfg.Supabase.JWTSecret = getEnv("SUPABASE_JWT_SECRET", "")
 	cfg.Supabase.JWTPrivateKeyPEM = getEnv("SUPABASE_JWT_PRIVATE_KEY_PEM", "")
 	cfg.Supabase.JWTPrivateKeyPath = getEnv("SUPABASE_JWT_PRIVATE_KEY_PATH", "secrets/supabase-jwt-private.pem")
 	cfg.Supabase.JWTKid = getEnv("SUPABASE_JWT_KID", "")

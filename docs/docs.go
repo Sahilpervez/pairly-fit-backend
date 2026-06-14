@@ -842,7 +842,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns a fresh Supabase HS256 JWT for direct Supabase PostgREST / Realtime / Storage access.",
+                "description": "Returns a fresh Supabase ES256 JWT for direct Supabase PostgREST / Realtime / Storage access.",
                 "produces": [
                     "application/json"
                 ],

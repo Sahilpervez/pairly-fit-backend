@@ -395,8 +395,8 @@ func (h *Handler) phoneFirebase(c *gin.Context) {
 // supabaseToken mints a fresh Supabase JWT for the authenticated user.
 //
 // @Summary      Mint Supabase JWT
-// @Description  Returns a fresh Supabase HS256 JWT for direct Supabase PostgREST / Realtime / Storage access.
-//               Soft-fail: if SUPABASE_JWT_SECRET is not configured, returns 200 with empty token fields.
+// @Description  Returns a fresh Supabase ES256 JWT for direct Supabase PostgREST / Realtime / Storage access.
+//               Soft-fail: if the ES256 signing key is not configured, returns 200 with empty token fields.
 //               Call this when the mobile client's supabase_token has expired or was not received on login.
 // @Tags         auth
 // @Produce      json

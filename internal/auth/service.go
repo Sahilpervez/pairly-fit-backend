@@ -47,7 +47,7 @@ type Service struct {
 func NewService(
 	repo AuthRepository,
 	jwt *JWTService,
-	supabase *SupabaseJWTService, // pass nil if SUPABASE_JWT_SECRET not configured
+	supabase *SupabaseJWTService, // pass nil if the ES256 signing key is not configured
 	cfg *config.Config,
 	faceVerif Verifier,
 	emailer email.Emailer,
@@ -352,7 +352,7 @@ func (s *Service) issueTokens(ctx context.Context, user *User) (*AuthResponse, e
 	}
 
 	// Mint Supabase JWT — soft-fail per §J.2 #4.
-	// A failure (e.g. SUPABASE_JWT_SECRET not set in CI) must not break login.
+	// A failure (e.g. the ES256 signing key not set in CI) must not break login.
 	// Mobile recovers by calling POST /auth/supabase-token on next chat open.
 	if s.supabaseJWT != nil {
 		sbToken, sbExp, mintErr := s.supabaseJWT.MintToken(user.ID)

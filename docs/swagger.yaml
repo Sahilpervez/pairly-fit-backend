@@ -1259,7 +1259,7 @@ paths:
       - auth
   /api/v1/auth/supabase-token:
     post:
-      description: Returns a fresh Supabase HS256 JWT for direct Supabase PostgREST
+      description: Returns a fresh Supabase ES256 JWT for direct Supabase PostgREST
         / Realtime / Storage access.
       produces:
       - application/json
