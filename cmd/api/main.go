@@ -7,8 +7,9 @@
 
 // @license.name  MIT
 
-// @host      localhost:8080
 // @BasePath  /api/v1
+// Note: @host intentionally omitted so Swagger UI's "Try it out" targets whatever
+// host serves the page (localhost in dev, the ngrok/public domain when tunneled).
 
 // @securityDefinitions.apikey BearerAuth
 // @in header
