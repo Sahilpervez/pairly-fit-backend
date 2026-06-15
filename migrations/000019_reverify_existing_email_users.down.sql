@@ -1,0 +1,9 @@
+-- Intentionally irreversible.
+--
+-- The up migration flips verified email/password accounts to unverified to force
+-- a one-time OTP re-verification. There is no faithful inverse: we cannot
+-- distinguish accounts this migration set to FALSE from accounts that were
+-- legitimately never verified. Restoring everyone to TRUE would wrongly verify
+-- genuinely-unverified accounts (a security regression), so this down is a no-op.
+--
+-- To undo in a controlled way, re-verify specific accounts by hand instead.
