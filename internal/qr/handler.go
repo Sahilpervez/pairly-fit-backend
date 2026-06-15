@@ -39,7 +39,7 @@ func (h *Handler) Register(rg *gin.RouterGroup) {
 // @Success 200 {file} binary "PNG image"
 // @Failure 403 {object} httpx.AppError
 // @Failure 404 {object} httpx.AppError
-// @Router /api/v1/meetups/{id}/qr [get]
+// @Router /meetups/{id}/qr [get]
 func (h *Handler) getQRImage(c *gin.Context) {
 	userIDStr, _ := c.Get("userID")
 	userID, err := uuid.Parse(userIDStr.(string))
@@ -77,7 +77,7 @@ func (h *Handler) getQRImage(c *gin.Context) {
 // @Success 200 {object} QRResponse
 // @Failure 403 {object} httpx.AppError
 // @Failure 404 {object} httpx.AppError
-// @Router /api/v1/meetups/verify [post]
+// @Router /meetups/verify [post]
 func (h *Handler) verifyQR(c *gin.Context) {
 	hostIDStr, _ := c.Get("userID")
 	hostID, err := uuid.Parse(hostIDStr.(string))

@@ -936,7 +936,7 @@ paths:
       summary: Unban a user (admin)
       tags:
       - admin
-  /api/v1/auth/email/otp/request:
+  /auth/email/otp/request:
     post:
       consumes:
       - application/json
@@ -964,7 +964,7 @@ paths:
       summary: Request email OTP
       tags:
       - auth
-  /api/v1/auth/email/otp/verify:
+  /auth/email/otp/verify:
     post:
       consumes:
       - application/json
@@ -995,7 +995,7 @@ paths:
       summary: Verify email OTP
       tags:
       - auth
-  /api/v1/auth/face-scan/verify:
+  /auth/face-scan/verify:
     post:
       consumes:
       - application/json
@@ -1027,7 +1027,7 @@ paths:
       summary: Verify face scan
       tags:
       - auth
-  /api/v1/auth/login:
+  /auth/login:
     post:
       consumes:
       - application/json
@@ -1057,7 +1057,7 @@ paths:
       summary: Login
       tags:
       - auth
-  /api/v1/auth/logout:
+  /auth/logout:
     post:
       consumes:
       - application/json
@@ -1082,7 +1082,7 @@ paths:
       summary: Logout
       tags:
       - auth
-  /api/v1/auth/me:
+  /auth/me:
     get:
       description: Returns the user profile for the authenticated user
       produces:
@@ -1105,7 +1105,7 @@ paths:
       summary: Get current user
       tags:
       - auth
-  /api/v1/auth/oauth/apple:
+  /auth/oauth/apple:
     post:
       consumes:
       - application/json
@@ -1135,7 +1135,7 @@ paths:
       summary: Login with Apple
       tags:
       - auth
-  /api/v1/auth/oauth/google:
+  /auth/oauth/google:
     post:
       consumes:
       - application/json
@@ -1165,7 +1165,7 @@ paths:
       summary: Login with Google
       tags:
       - auth
-  /api/v1/auth/phone/firebase:
+  /auth/phone/firebase:
     post:
       consumes:
       - application/json
@@ -1200,7 +1200,7 @@ paths:
       summary: Login with Firebase phone
       tags:
       - auth
-  /api/v1/auth/refresh:
+  /auth/refresh:
     post:
       consumes:
       - application/json
@@ -1226,7 +1226,7 @@ paths:
       summary: Refresh access token
       tags:
       - auth
-  /api/v1/auth/signup:
+  /auth/signup:
     post:
       consumes:
       - application/json
@@ -1256,7 +1256,7 @@ paths:
       summary: Register a new user
       tags:
       - auth
-  /api/v1/auth/supabase-token:
+  /auth/supabase-token:
     post:
       description: Returns a fresh Supabase ES256 JWT for direct Supabase PostgREST
         / Realtime / Storage access.
@@ -1280,488 +1280,6 @@ paths:
       summary: Mint Supabase JWT
       tags:
       - auth
-  /api/v1/discovery/boost:
-    post:
-      consumes:
-      - application/json
-      description: Activates a 15-minute or 30-minute boost (premium only)
-      parameters:
-      - description: Boost kind
-        in: body
-        name: request
-        required: true
-        schema:
-          $ref: '#/definitions/internal_discovery.BoostRequest'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            additionalProperties:
-              type: string
-            type: object
-        "422":
-          description: Unprocessable Entity
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-      security:
-      - BearerAuth: []
-      summary: Activate discovery boost
-      tags:
-      - discovery
-  /api/v1/discovery/feed:
-    get:
-      description: Returns discovery cards filtered by location, age, and interests
-      parameters:
-      - description: Search radius in km
-        in: query
-        name: radius_km
-        type: number
-      - description: Minimum age filter
-        in: query
-        name: min_age
-        type: integer
-      - description: Maximum age filter
-        in: query
-        name: max_age
-        type: integer
-      - description: Comma-separated interests
-        in: query
-        name: interests
-        type: string
-      - description: Pagination cursor
-        in: query
-        name: cursor
-        type: string
-      - description: Number of results
-        in: query
-        name: limit
-        type: integer
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            items:
-              $ref: '#/definitions/internal_discovery.DiscoveryCard'
-            type: array
-      security:
-      - BearerAuth: []
-      summary: Get discovery feed
-      tags:
-      - discovery
-  /api/v1/discovery/swipe:
-    post:
-      consumes:
-      - application/json
-      description: Records a like, pass, or superlike action
-      parameters:
-      - description: Swipe payload
-        in: body
-        name: request
-        required: true
-        schema:
-          $ref: '#/definitions/internal_discovery.SwipeRequest'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/internal_discovery.SwipeResponse'
-        "409":
-          description: already swiped
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-        "422":
-          description: Unprocessable Entity
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-      security:
-      - BearerAuth: []
-      summary: Swipe on a user
-      tags:
-      - discovery
-  /api/v1/discovery/who-liked-me:
-    get:
-      description: Premium feature showing users who liked the current user
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            items:
-              $ref: '#/definitions/internal_discovery.DiscoveryCard'
-            type: array
-      security:
-      - BearerAuth: []
-      summary: Who liked me
-      tags:
-      - discovery
-  /api/v1/events:
-    get:
-      description: Returns events filtered by sport, kind, location, and time range
-      parameters:
-      - description: Filter by sport
-        in: query
-        name: sport
-        type: string
-      - description: Filter by kind (event/partner_request)
-        in: query
-        name: kind
-        type: string
-      - description: Latitude for location filter
-        in: query
-        name: lat
-        type: number
-      - description: Longitude for location filter
-        in: query
-        name: lng
-        type: number
-      - description: Radius in km
-        in: query
-        name: radius_km
-        type: number
-      - description: Start time (RFC3339)
-        in: query
-        name: from
-        type: string
-      - description: End time (RFC3339)
-        in: query
-        name: to
-        type: string
-      - description: Number of results
-        in: query
-        name: limit
-        type: integer
-      - description: Pagination offset
-        in: query
-        name: offset
-        type: integer
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            items:
-              $ref: '#/definitions/internal_event.EventResponse'
-            type: array
-      security:
-      - BearerAuth: []
-      summary: List events
-      tags:
-      - events
-    post:
-      consumes:
-      - application/json
-      description: Creates a new fitness event or partner request
-      parameters:
-      - description: Event payload
-        in: body
-        name: request
-        required: true
-        schema:
-          $ref: '#/definitions/internal_event.CreateEventRequest'
-      produces:
-      - application/json
-      responses:
-        "201":
-          description: Created
-          schema:
-            $ref: '#/definitions/internal_event.EventResponse'
-        "422":
-          description: Unprocessable Entity
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-      security:
-      - BearerAuth: []
-      summary: Create event
-      tags:
-      - events
-  /api/v1/events/{id}:
-    delete:
-      description: Host cancels an event
-      parameters:
-      - description: Event ID
-        in: path
-        name: id
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "204":
-          description: No Content
-        "403":
-          description: Forbidden
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-      security:
-      - BearerAuth: []
-      summary: Cancel event
-      tags:
-      - events
-    get:
-      description: Returns a single event by ID
-      parameters:
-      - description: Event ID
-        in: path
-        name: id
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/internal_event.EventResponse'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-      security:
-      - BearerAuth: []
-      summary: Get event
-      tags:
-      - events
-  /api/v1/events/{id}/join:
-    post:
-      description: Joins the authenticated user to an event
-      parameters:
-      - description: Event ID
-        in: path
-        name: id
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "204":
-          description: No Content
-        "409":
-          description: already joined
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-      security:
-      - BearerAuth: []
-      summary: Join event
-      tags:
-      - events
-  /api/v1/events/{id}/meetups:
-    post:
-      description: Host creates a meetup for a specific attendee
-      parameters:
-      - description: Event ID
-        in: path
-        name: id
-        required: true
-        type: string
-      - description: Attendee ID
-        in: body
-        name: request
-        required: true
-        schema:
-          $ref: '#/definitions/internal_event.CreateMeetupRequest'
-      produces:
-      - application/json
-      responses:
-        "201":
-          description: Created
-          schema:
-            $ref: '#/definitions/internal_event.Meetup'
-        "403":
-          description: Forbidden
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-      security:
-      - BearerAuth: []
-      summary: Create meetup
-      tags:
-      - events
-  /api/v1/events/{id}/participants/{user_id}/accept:
-    post:
-      description: Host accepts a participant's join request
-      parameters:
-      - description: Event ID
-        in: path
-        name: id
-        required: true
-        type: string
-      - description: User ID to accept
-        in: path
-        name: user_id
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "204":
-          description: No Content
-        "403":
-          description: Forbidden
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-      security:
-      - BearerAuth: []
-      summary: Accept participant
-      tags:
-      - events
-  /api/v1/events/{id}/participants/{user_id}/decline:
-    post:
-      description: Host declines a participant's join request
-      parameters:
-      - description: Event ID
-        in: path
-        name: id
-        required: true
-        type: string
-      - description: User ID to decline
-        in: path
-        name: user_id
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "204":
-          description: No Content
-        "403":
-          description: Forbidden
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-      security:
-      - BearerAuth: []
-      summary: Decline participant
-      tags:
-      - events
-  /api/v1/matches:
-    get:
-      description: Returns all matches for the authenticated user
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            items:
-              $ref: '#/definitions/internal_match.MatchListItem'
-            type: array
-      security:
-      - BearerAuth: []
-      summary: List matches
-      tags:
-      - matches
-  /api/v1/matches/{id}:
-    delete:
-      description: Removes a match by ID
-      parameters:
-      - description: Match ID
-        in: path
-        name: id
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "204":
-          description: No Content
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-      security:
-      - BearerAuth: []
-      summary: Unmatch
-      tags:
-      - matches
-  /api/v1/meetups/{id}/qr:
-    get:
-      description: Returns a PNG QR code image for the meetup
-      parameters:
-      - description: Meetup ID
-        in: path
-        name: id
-        required: true
-        type: string
-      produces:
-      - image/png
-      responses:
-        "200":
-          description: PNG image
-          schema:
-            type: file
-        "403":
-          description: Forbidden
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-      security:
-      - BearerAuth: []
-      summary: Get meetup QR image
-      tags:
-      - meetups
-  /api/v1/meetups/verify:
-    post:
-      consumes:
-      - application/json
-      description: Host verifies an attendee's QR token
-      parameters:
-      - description: QR token payload
-        in: body
-        name: request
-        required: true
-        schema:
-          $ref: '#/definitions/internal_qr.VerifyQRRequest'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/internal_qr.QRResponse'
-        "403":
-          description: Forbidden
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-      security:
-      - BearerAuth: []
-      summary: Verify meetup QR
-      tags:
-      - meetups
-  /api/v1/users/me:
-    delete:
-      description: 'Soft-deletes the authenticated user''s account (App Store / Play
-        Store compliance). Sets deleted_at, nulls email and phone, revokes all refresh
-        tokens. Idempotent: re-calling on an already-deleted account returns 204.
-        Hard-delete cascade across Supabase is deferred — see deferred features doc.'
-      responses:
-        "204":
-          description: No Content
-        "401":
-          description: Unauthorized
-          schema:
-            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-      security:
-      - BearerAuth: []
-      summary: Delete own account
-      tags:
-      - users
   /bookings:
     post:
       consumes:
@@ -2249,6 +1767,369 @@ paths:
       summary: Get diet plan content (purchase-gated)
       tags:
       - nutritionist
+  /discovery/boost:
+    post:
+      consumes:
+      - application/json
+      description: Activates a 15-minute or 30-minute boost (premium only)
+      parameters:
+      - description: Boost kind
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_discovery.BoostRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Activate discovery boost
+      tags:
+      - discovery
+  /discovery/feed:
+    get:
+      description: Returns discovery cards filtered by location, age, and interests
+      parameters:
+      - description: Search radius in km
+        in: query
+        name: radius_km
+        type: number
+      - description: Minimum age filter
+        in: query
+        name: min_age
+        type: integer
+      - description: Maximum age filter
+        in: query
+        name: max_age
+        type: integer
+      - description: Comma-separated interests
+        in: query
+        name: interests
+        type: string
+      - description: Pagination cursor
+        in: query
+        name: cursor
+        type: string
+      - description: Number of results
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/internal_discovery.DiscoveryCard'
+            type: array
+      security:
+      - BearerAuth: []
+      summary: Get discovery feed
+      tags:
+      - discovery
+  /discovery/swipe:
+    post:
+      consumes:
+      - application/json
+      description: Records a like, pass, or superlike action
+      parameters:
+      - description: Swipe payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_discovery.SwipeRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_discovery.SwipeResponse'
+        "409":
+          description: already swiped
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Swipe on a user
+      tags:
+      - discovery
+  /discovery/who-liked-me:
+    get:
+      description: Premium feature showing users who liked the current user
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/internal_discovery.DiscoveryCard'
+            type: array
+      security:
+      - BearerAuth: []
+      summary: Who liked me
+      tags:
+      - discovery
+  /events:
+    get:
+      description: Returns events filtered by sport, kind, location, and time range
+      parameters:
+      - description: Filter by sport
+        in: query
+        name: sport
+        type: string
+      - description: Filter by kind (event/partner_request)
+        in: query
+        name: kind
+        type: string
+      - description: Latitude for location filter
+        in: query
+        name: lat
+        type: number
+      - description: Longitude for location filter
+        in: query
+        name: lng
+        type: number
+      - description: Radius in km
+        in: query
+        name: radius_km
+        type: number
+      - description: Start time (RFC3339)
+        in: query
+        name: from
+        type: string
+      - description: End time (RFC3339)
+        in: query
+        name: to
+        type: string
+      - description: Number of results
+        in: query
+        name: limit
+        type: integer
+      - description: Pagination offset
+        in: query
+        name: offset
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/internal_event.EventResponse'
+            type: array
+      security:
+      - BearerAuth: []
+      summary: List events
+      tags:
+      - events
+    post:
+      consumes:
+      - application/json
+      description: Creates a new fitness event or partner request
+      parameters:
+      - description: Event payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_event.CreateEventRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/internal_event.EventResponse'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Create event
+      tags:
+      - events
+  /events/{id}:
+    delete:
+      description: Host cancels an event
+      parameters:
+      - description: Event ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: No Content
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Cancel event
+      tags:
+      - events
+    get:
+      description: Returns a single event by ID
+      parameters:
+      - description: Event ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_event.EventResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Get event
+      tags:
+      - events
+  /events/{id}/join:
+    post:
+      description: Joins the authenticated user to an event
+      parameters:
+      - description: Event ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: No Content
+        "409":
+          description: already joined
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Join event
+      tags:
+      - events
+  /events/{id}/meetups:
+    post:
+      description: Host creates a meetup for a specific attendee
+      parameters:
+      - description: Event ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Attendee ID
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_event.CreateMeetupRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/internal_event.Meetup'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Create meetup
+      tags:
+      - events
+  /events/{id}/participants/{user_id}/accept:
+    post:
+      description: Host accepts a participant's join request
+      parameters:
+      - description: Event ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: User ID to accept
+        in: path
+        name: user_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: No Content
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Accept participant
+      tags:
+      - events
+  /events/{id}/participants/{user_id}/decline:
+    post:
+      description: Host declines a participant's join request
+      parameters:
+      - description: Event ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: User ID to decline
+        in: path
+        name: user_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: No Content
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Decline participant
+      tags:
+      - events
   /healthz:
     get:
       description: Returns 200 if the server is running
@@ -2264,6 +2145,107 @@ paths:
       summary: Health check
       tags:
       - health
+  /matches:
+    get:
+      description: Returns all matches for the authenticated user
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/internal_match.MatchListItem'
+            type: array
+      security:
+      - BearerAuth: []
+      summary: List matches
+      tags:
+      - matches
+  /matches/{id}:
+    delete:
+      description: Removes a match by ID
+      parameters:
+      - description: Match ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: No Content
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Unmatch
+      tags:
+      - matches
+  /meetups/{id}/qr:
+    get:
+      description: Returns a PNG QR code image for the meetup
+      parameters:
+      - description: Meetup ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - image/png
+      responses:
+        "200":
+          description: PNG image
+          schema:
+            type: file
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Get meetup QR image
+      tags:
+      - meetups
+  /meetups/verify:
+    post:
+      consumes:
+      - application/json
+      description: Host verifies an attendee's QR token
+      parameters:
+      - description: QR token payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_qr.VerifyQRRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_qr.QRResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Verify meetup QR
+      tags:
+      - meetups
   /notifications:
     get:
       description: Returns a paginated list of notifications for the authenticated
@@ -2641,6 +2623,24 @@ paths:
       summary: Subscription webhook
       tags:
       - subscription
+  /users/me:
+    delete:
+      description: 'Soft-deletes the authenticated user''s account (App Store / Play
+        Store compliance). Sets deleted_at, nulls email and phone, revokes all refresh
+        tokens. Idempotent: re-calling on an already-deleted account returns 204.
+        Hard-delete cascade across Supabase is deferred — see deferred features doc.'
+      responses:
+        "204":
+          description: No Content
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Delete own account
+      tags:
+      - users
 securityDefinitions:
   BearerAuth:
     description: Type "Bearer" followed by a space and your JWT token.

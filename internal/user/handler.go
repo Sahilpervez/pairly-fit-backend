@@ -64,7 +64,7 @@ func (h *Handler) Register(rg *gin.RouterGroup) {
 // @Security     BearerAuth
 // @Success      204
 // @Failure      401  {object}  httpx.AppError
-// @Router       /api/v1/users/me [delete]
+// @Router       /users/me [delete]
 func (h *Handler) deleteMe(c *gin.Context) {
 	userIDStr, _ := c.Get("userID")
 	userID, err := uuid.Parse(userIDStr.(string))

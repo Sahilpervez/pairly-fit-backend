@@ -35,7 +35,7 @@ func (h *Handler) Register(rg *gin.RouterGroup) {
 // @Produce json
 // @Security BearerAuth
 // @Success 200 {object} []MatchListItem
-// @Router /api/v1/matches [get]
+// @Router /matches [get]
 func (h *Handler) listMatches(c *gin.Context) {
 	userIDStr, _ := c.Get("userID")
 	userID, err := uuid.Parse(userIDStr.(string))
@@ -62,7 +62,7 @@ func (h *Handler) listMatches(c *gin.Context) {
 // @Param id path string true "Match ID"
 // @Success 204
 // @Failure 404 {object} httpx.AppError
-// @Router /api/v1/matches/{id} [delete]
+// @Router /matches/{id} [delete]
 func (h *Handler) unmatch(c *gin.Context) {
 	userIDStr, _ := c.Get("userID")
 	userID, err := uuid.Parse(userIDStr.(string))

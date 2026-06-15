@@ -44,7 +44,7 @@ func (h *Handler) Register(rg *gin.RouterGroup) {
 // @Param cursor query string false "Pagination cursor"
 // @Param limit query integer false "Number of results"
 // @Success 200 {object} []DiscoveryCard
-// @Router /api/v1/discovery/feed [get]
+// @Router /discovery/feed [get]
 func (h *Handler) getFeed(c *gin.Context) {
 	userIDStr, _ := c.Get("userID")
 	viewerID, err := uuid.Parse(userIDStr.(string))
@@ -113,7 +113,7 @@ func (h *Handler) getFeed(c *gin.Context) {
 // @Success 200 {object} SwipeResponse
 // @Failure 409 {object} httpx.AppError "already swiped"
 // @Failure 422 {object} httpx.AppError
-// @Router /api/v1/discovery/swipe [post]
+// @Router /discovery/swipe [post]
 func (h *Handler) swipe(c *gin.Context) {
 	userIDStr, _ := c.Get("userID")
 	viewerID, err := uuid.Parse(userIDStr.(string))
@@ -155,7 +155,7 @@ func (h *Handler) swipe(c *gin.Context) {
 // @Produce json
 // @Security BearerAuth
 // @Success 200 {object} []DiscoveryCard
-// @Router /api/v1/discovery/who-liked-me [get]
+// @Router /discovery/who-liked-me [get]
 func (h *Handler) whoLikedMe(c *gin.Context) {
 	userIDStr, _ := c.Get("userID")
 	viewerID, err := uuid.Parse(userIDStr.(string))
@@ -183,7 +183,7 @@ func (h *Handler) whoLikedMe(c *gin.Context) {
 // @Param request body BoostRequest true "Boost kind"
 // @Success 200 {object} map[string]string
 // @Failure 422 {object} httpx.AppError
-// @Router /api/v1/discovery/boost [post]
+// @Router /discovery/boost [post]
 func (h *Handler) activateBoost(c *gin.Context) {
 	userIDStr, _ := c.Get("userID")
 	viewerID, err := uuid.Parse(userIDStr.(string))

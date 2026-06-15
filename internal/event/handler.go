@@ -45,7 +45,7 @@ func (h *Handler) Register(rg *gin.RouterGroup) {
 // @Param request body CreateEventRequest true "Event payload"
 // @Success 201 {object} EventResponse
 // @Failure 422 {object} httpx.AppError
-// @Router /api/v1/events [post]
+// @Router /events [post]
 func (h *Handler) createEvent(c *gin.Context) {
 	userIDStr, _ := c.Get("userID")
 	hostID, err := uuid.Parse(userIDStr.(string))
@@ -89,7 +89,7 @@ func (h *Handler) createEvent(c *gin.Context) {
 // @Param limit query integer false "Number of results"
 // @Param offset query integer false "Pagination offset"
 // @Success 200 {object} []EventResponse
-// @Router /api/v1/events [get]
+// @Router /events [get]
 func (h *Handler) listEvents(c *gin.Context) {
 	params := ListEventsParams{
 		Sport: c.Query("sport"),
@@ -118,7 +118,7 @@ func (h *Handler) listEvents(c *gin.Context) {
 // @Param id path string true "Event ID"
 // @Success 200 {object} EventResponse
 // @Failure 404 {object} httpx.AppError
-// @Router /api/v1/events/{id} [get]
+// @Router /events/{id} [get]
 func (h *Handler) getEvent(c *gin.Context) {
 	eventIDStr := c.Param("id")
 	eventID, err := uuid.Parse(eventIDStr)
@@ -145,7 +145,7 @@ func (h *Handler) getEvent(c *gin.Context) {
 // @Param id path string true "Event ID"
 // @Success 204
 // @Failure 409 {object} httpx.AppError "already joined"
-// @Router /api/v1/events/{id}/join [post]
+// @Router /events/{id}/join [post]
 func (h *Handler) joinEvent(c *gin.Context) {
 	userIDStr, _ := c.Get("userID")
 	userID, err := uuid.Parse(userIDStr.(string))
@@ -179,7 +179,7 @@ func (h *Handler) joinEvent(c *gin.Context) {
 // @Param user_id path string true "User ID to accept"
 // @Success 204
 // @Failure 403 {object} httpx.AppError
-// @Router /api/v1/events/{id}/participants/{user_id}/accept [post]
+// @Router /events/{id}/participants/{user_id}/accept [post]
 func (h *Handler) acceptParticipant(c *gin.Context) {
 	hostIDStr, _ := c.Get("userID")
 	hostID, err := uuid.Parse(hostIDStr.(string))
@@ -220,7 +220,7 @@ func (h *Handler) acceptParticipant(c *gin.Context) {
 // @Param user_id path string true "User ID to decline"
 // @Success 204
 // @Failure 403 {object} httpx.AppError
-// @Router /api/v1/events/{id}/participants/{user_id}/decline [post]
+// @Router /events/{id}/participants/{user_id}/decline [post]
 func (h *Handler) declineParticipant(c *gin.Context) {
 	hostIDStr, _ := c.Get("userID")
 	hostID, err := uuid.Parse(hostIDStr.(string))
@@ -261,7 +261,7 @@ func (h *Handler) declineParticipant(c *gin.Context) {
 // @Success 204
 // @Failure 403 {object} httpx.AppError
 // @Failure 404 {object} httpx.AppError
-// @Router /api/v1/events/{id} [delete]
+// @Router /events/{id} [delete]
 func (h *Handler) cancelEvent(c *gin.Context) {
 	hostIDStr, _ := c.Get("userID")
 	hostID, err := uuid.Parse(hostIDStr.(string))
@@ -295,7 +295,7 @@ func (h *Handler) cancelEvent(c *gin.Context) {
 // @Param request body CreateMeetupRequest true "Attendee ID"
 // @Success 201 {object} Meetup
 // @Failure 403 {object} httpx.AppError
-// @Router /api/v1/events/{id}/meetups [post]
+// @Router /events/{id}/meetups [post]
 func (h *Handler) createMeetup(c *gin.Context) {
 	hostIDStr, _ := c.Get("userID")
 	hostID, err := uuid.Parse(hostIDStr.(string))

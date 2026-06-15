@@ -73,7 +73,7 @@ func (h *Handler) RegisterAuthed(rg *gin.RouterGroup) {
 // @Success 201 {object} AuthResponse
 // @Failure 422 {object} httpx.AppError
 // @Failure 409 {object} httpx.AppError
-// @Router /api/v1/auth/signup [post]
+// @Router /auth/signup [post]
 func (h *Handler) signUp(c *gin.Context) {
 	var req SignUpRequest
 	// fmt.Println("auth/signup request received")
@@ -108,7 +108,7 @@ func (h *Handler) signUp(c *gin.Context) {
 // @Success 200 {object} AuthResponse
 // @Failure 401 {object} httpx.AppError
 // @Failure 422 {object} httpx.AppError
-// @Router /api/v1/auth/login [post]
+// @Router /auth/login [post]
 func (h *Handler) login(c *gin.Context) {
 	var req LoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -138,7 +138,7 @@ func (h *Handler) login(c *gin.Context) {
 // @Param request body RefreshRequest true "Refresh token payload"
 // @Success 200 {object} AuthResponse
 // @Failure 401 {object} httpx.AppError
-// @Router /api/v1/auth/refresh [post]
+// @Router /auth/refresh [post]
 func (h *Handler) refresh(c *gin.Context) {
 	var req RefreshRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -171,7 +171,7 @@ func (h *Handler) refresh(c *gin.Context) {
 // @Param request body RefreshRequest false "Optional refresh token to revoke"
 // @Success 204
 // @Failure 401 {object} httpx.AppError
-// @Router /api/v1/auth/logout [post]
+// @Router /auth/logout [post]
 func (h *Handler) logout(c *gin.Context) {
 	var req RefreshRequest
 	_ = c.ShouldBindJSON(&req)
@@ -194,7 +194,7 @@ func (h *Handler) logout(c *gin.Context) {
 // @Success 200 {object} AuthResponse
 // @Failure 401 {object} httpx.AppError
 // @Failure 422 {object} httpx.AppError
-// @Router /api/v1/auth/oauth/google [post]
+// @Router /auth/oauth/google [post]
 func (h *Handler) oauthGoogle(c *gin.Context) {
 	var req OAuthRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -221,7 +221,7 @@ func (h *Handler) oauthGoogle(c *gin.Context) {
 // @Success 200 {object} AuthResponse
 // @Failure 401 {object} httpx.AppError
 // @Failure 422 {object} httpx.AppError
-// @Router /api/v1/auth/oauth/apple [post]
+// @Router /auth/oauth/apple [post]
 func (h *Handler) oauthApple(c *gin.Context) {
 	var req OAuthRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -249,7 +249,7 @@ func (h *Handler) oauthApple(c *gin.Context) {
 // @Success 200 {object} AuthResponse
 // @Failure 401 {object} httpx.AppError
 // @Failure 422 {object} httpx.AppError
-// @Router /api/v1/auth/face-scan/verify [post]
+// @Router /auth/face-scan/verify [post]
 func (h *Handler) verifyFaceScan(c *gin.Context) {
 	userIDStr, _ := c.Get("userID")
 	userID, err := uuid.Parse(userIDStr.(string))
@@ -286,7 +286,7 @@ func (h *Handler) verifyFaceScan(c *gin.Context) {
 // @Success 200 {object} UserResponse
 // @Failure 401 {object} httpx.AppError
 // @Failure 404 {object} httpx.AppError
-// @Router /api/v1/auth/me [get]
+// @Router /auth/me [get]
 func (h *Handler) me(c *gin.Context) {
 	userIDStr, _ := c.Get("userID")
 	userID, err := uuid.Parse(userIDStr.(string))
@@ -313,7 +313,7 @@ func (h *Handler) me(c *gin.Context) {
 // @Param request body RequestEmailOTPRequest true "Email address"
 // @Success 200 {object} map[string]any
 // @Failure 422 {object} httpx.AppError
-// @Router /api/v1/auth/email/otp/request [post]
+// @Router /auth/email/otp/request [post]
 func (h *Handler) requestEmailOTP(c *gin.Context) {
 	var req RequestEmailOTPRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -342,7 +342,7 @@ func (h *Handler) requestEmailOTP(c *gin.Context) {
 // @Success 200 {object} AuthResponse
 // @Failure 400 {object} httpx.AppError
 // @Failure 422 {object} httpx.AppError
-// @Router /api/v1/auth/email/otp/verify [post]
+// @Router /auth/email/otp/verify [post]
 func (h *Handler) verifyEmailOTP(c *gin.Context) {
 	var req VerifyEmailOTPRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -373,7 +373,7 @@ func (h *Handler) verifyEmailOTP(c *gin.Context) {
 // @Failure 400 {object} httpx.AppError
 // @Failure 401 {object} httpx.AppError
 // @Failure 422 {object} httpx.AppError
-// @Router /api/v1/auth/phone/firebase [post]
+// @Router /auth/phone/firebase [post]
 func (h *Handler) phoneFirebase(c *gin.Context) {
 	var req PhoneFirebaseRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -404,7 +404,7 @@ func (h *Handler) phoneFirebase(c *gin.Context) {
 // @Success      200  {object}  SupabaseTokenResponse
 // @Failure      401  {object}  httpx.AppError
 // @Failure      500  {object}  httpx.AppError
-// @Router       /api/v1/auth/supabase-token [post]
+// @Router       /auth/supabase-token [post]
 func (h *Handler) supabaseToken(c *gin.Context) {
 	userIDStr, _ := c.Get("userID")
 	userID, err := uuid.Parse(userIDStr.(string))
