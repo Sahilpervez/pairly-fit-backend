@@ -36,6 +36,17 @@ services:
       DATABASE_URL: postgres://pairly:pairly@postgres:5432/pairly?sslmode=disable
       APP_PORT: 8080
       APP_ENV: development
+      # Secrets are mounted read-only at /secrets (see volumes below). The
+      # firebase ID-token verifier (phone auth) needs an explicit path; the
+      # Supabase ES256 signing key + kid resolve from SUPABASE_JWT_*_PATH in
+      # .env (relative paths -> /secrets/... since the container WORKDIR is /).
+      FIREBASE_CREDENTIALS_PATH: /secrets/firebase-admin.json
+    volumes:
+      # Mount the host secrets dir so the API can mint supabase_token (ES256
+      # key + kid) and verify firebase phone-auth tokens. Files are gitignored;
+      # provide them via `make gen-supabase-jwt-key` + your firebase-admin.json.
+      # They must be readable by the container user (uid 1001) — i.e. chmod 644.
+      - ./secrets:/secrets:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
