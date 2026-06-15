@@ -1,4 +1,4 @@
-.PHONY: build run migrate swagger test lint docker-build docker-up docker-down gen-supabase-jwt-key
+.PHONY: build run migrate swagger test lint docker-build docker-up docker-down gen-supabase-jwt-key supabase-tpa
 
 build:
 	go build -o bin/api ./cmd/api
@@ -33,3 +33,9 @@ docker-down:
 
 gen-supabase-jwt-key:
 	@bash scripts/gen-supabase-jwt-key.sh $(if $(F),-f,)
+
+# Manage Supabase Third-Party Auth issuers. Examples:
+#   make supabase-tpa ARGS=list
+#   make supabase-tpa ARGS="sync https://new-host.example.com"
+supabase-tpa:
+	@bash scripts/supabase-tpa.sh $(ARGS)
