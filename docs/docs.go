@@ -343,9 +343,9 @@ const docTemplate = `{
                 }
             }
         },
-        "/auth/email/otp/request": {
+        "/auth/email/otp/resend": {
             "post": {
-                "description": "Sends a verification code to the user's email. Always returns 200 to prevent email enumeration.",
+                "description": "Rotates the OTP and verification token for an unverified user. Subject to 30-second cooldown.",
                 "consumes": [
                     "application/json"
                 ],
@@ -355,15 +355,15 @@ const docTemplate = `{
                 "tags": [
                     "auth"
                 ],
-                "summary": "Request email OTP",
+                "summary": "Resend OTP",
                 "parameters": [
                     {
-                        "description": "Email address",
+                        "description": "Current verification token",
                         "name": "request",
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/internal_auth.RequestEmailOTPRequest"
+                            "$ref": "#/definitions/internal_auth.ResendOTPRequest"
                         }
                     }
                 ],
@@ -371,8 +371,13 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": true
+                            "$ref": "#/definitions/internal_auth.SignUpResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
                         }
                     },
                     "422": {
@@ -380,13 +385,19 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
                         }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
                     }
                 }
             }
         },
-        "/auth/email/otp/verify": {
+        "/auth/email/verify": {
             "post": {
-                "description": "Verifies the one-time passcode sent to the user's email and returns auth tokens",
+                "description": "Exchanges a verification token + OTP code for full auth tokens. Marks the account as verified.",
                 "consumes": [
                     "application/json"
                 ],
@@ -396,15 +407,15 @@ const docTemplate = `{
                 "tags": [
                     "auth"
                 ],
-                "summary": "Verify email OTP",
+                "summary": "Verify email with OTP",
                 "parameters": [
                     {
-                        "description": "Email + OTP code",
+                        "description": "Verification token and OTP code",
                         "name": "request",
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/internal_auth.VerifyEmailOTPRequest"
+                            "$ref": "#/definitions/internal_auth.VerifyEmailRequest"
                         }
                     }
                 ],
@@ -483,7 +494,7 @@ const docTemplate = `{
         },
         "/auth/login": {
             "post": {
-                "description": "Authenticates a user with email and password, returns tokens",
+                "description": "Authenticates a user with email and password, returns tokens. Unverified users receive a 403 with a verification token to resume the OTP flow.",
                 "consumes": [
                     "application/json"
                 ],
@@ -516,6 +527,12 @@ const docTemplate = `{
                         "description": "Unauthorized",
                         "schema": {
                             "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_auth.unverifiedEnvelope"
                         }
                     },
                     "422": {
@@ -712,7 +729,7 @@ const docTemplate = `{
                 "summary": "Login with Firebase phone",
                 "parameters": [
                     {
-                        "description": "Firebase ID token",
+                        "description": "Firebase ID token with country_code and phone_number",
                         "name": "request",
                         "in": "body",
                         "required": true,
@@ -791,7 +808,7 @@ const docTemplate = `{
         },
         "/auth/signup": {
             "post": {
-                "description": "Creates a new user account and returns access and refresh tokens",
+                "description": "Creates an unverified account, fires OTP email asynchronously, and returns a verification token (no app tokens).",
                 "consumes": [
                     "application/json"
                 ],
@@ -817,7 +834,7 @@ const docTemplate = `{
                     "201": {
                         "description": "Created",
                         "schema": {
-                            "$ref": "#/definitions/internal_auth.AuthResponse"
+                            "$ref": "#/definitions/internal_auth.SignUpResponse"
                         }
                     },
                     "409": {
@@ -3106,6 +3123,10 @@ const docTemplate = `{
                 "access_token": {
                     "type": "string"
                 },
+                "auth_mode": {
+                    "description": "\"signup\" | \"signin\"",
+                    "type": "string"
+                },
                 "expires_in": {
                     "type": "integer"
                 },
@@ -3172,10 +3193,20 @@ const docTemplate = `{
         "internal_auth.PhoneFirebaseRequest": {
             "type": "object",
             "required": [
-                "id_token"
+                "country_code",
+                "id_token",
+                "phone_number"
             ],
             "properties": {
+                "country_code": {
+                    "description": "e.g. \"+1\"",
+                    "type": "string"
+                },
                 "id_token": {
+                    "type": "string"
+                },
+                "phone_number": {
+                    "description": "e.g. \"4155552671\"",
                     "type": "string"
                 }
             }
@@ -3191,13 +3222,13 @@ const docTemplate = `{
                 }
             }
         },
-        "internal_auth.RequestEmailOTPRequest": {
+        "internal_auth.ResendOTPRequest": {
             "type": "object",
             "required": [
-                "email"
+                "verification_token"
             ],
             "properties": {
-                "email": {
+                "verification_token": {
                     "type": "string"
                 }
             }
@@ -3218,6 +3249,21 @@ const docTemplate = `{
                 }
             }
         },
+        "internal_auth.SignUpResponse": {
+            "type": "object",
+            "properties": {
+                "email": {
+                    "type": "string"
+                },
+                "expires_in": {
+                    "description": "seconds (same as OTP TTL)",
+                    "type": "integer"
+                },
+                "verification_token": {
+                    "type": "string"
+                }
+            }
+        },
         "internal_auth.SupabaseTokenResponse": {
             "type": "object",
             "properties": {
@@ -3229,13 +3275,29 @@ const docTemplate = `{
                 }
             }
         },
+        "internal_auth.UnverifiedLoginData": {
+            "type": "object",
+            "properties": {
+                "expires_in": {
+                    "type": "integer"
+                },
+                "verification_token": {
+                    "type": "string"
+                }
+            }
+        },
         "internal_auth.UserResponse": {
             "type": "object",
             "properties": {
+                "country_code": {
+                    "description": "null for email-only accounts",
+                    "type": "string"
+                },
                 "created_at": {
                     "type": "string"
                 },
                 "email": {
+                    "description": "null for phone-only accounts",
                     "type": "string"
                 },
                 "id": {
@@ -3243,6 +3305,18 @@ const docTemplate = `{
                 },
                 "is_premium": {
                     "type": "boolean"
+                },
+                "onboarding_completed": {
+                    "description": "from profiles JOIN",
+                    "type": "boolean"
+                },
+                "phone": {
+                    "description": "null for email-only accounts",
+                    "type": "string"
+                },
+                "phone_number": {
+                    "description": "null for email-only accounts",
+                    "type": "string"
                 },
                 "role": {
                     "type": "string"
@@ -3252,18 +3326,29 @@ const docTemplate = `{
                 }
             }
         },
-        "internal_auth.VerifyEmailOTPRequest": {
+        "internal_auth.VerifyEmailRequest": {
             "type": "object",
             "required": [
                 "code",
-                "email"
+                "verification_token"
             ],
             "properties": {
                 "code": {
                     "type": "string"
                 },
-                "email": {
+                "verification_token": {
                     "type": "string"
+                }
+            }
+        },
+        "internal_auth.unverifiedEnvelope": {
+            "type": "object",
+            "properties": {
+                "data": {
+                    "$ref": "#/definitions/internal_auth.UnverifiedLoginData"
+                },
+                "error": {
+                    "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
                 }
             }
         },

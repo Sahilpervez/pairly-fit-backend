@@ -2,6 +2,7 @@ package auth
 
 import (
 	"errors"
+	"net/http"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -23,7 +24,24 @@ func NewHandler(svc *Service) *Handler {
 // passing a package-local sentinel straight to httpx.WriteError falls through
 // to the 500 default (auth.ErrUnauthorized != httpx.ErrUnauthorized).
 func writeAuthError(c *gin.Context, err error) {
+	var unverifiedErr *UnverifiedLoginError
 	switch {
+	case errors.As(err, &unverifiedErr):
+		c.JSON(http.StatusForbidden, unverifiedEnvelope{
+			Error: httpx.AppError{
+				Code:    "email_not_verified",
+				Message: "please verify your email to continue",
+			},
+			Data: &UnverifiedLoginData{
+				VerificationToken: unverifiedErr.VerificationToken,
+				ExpiresIn:         unverifiedErr.ExpiresIn,
+			},
+		})
+	case errors.Is(err, ErrTooManyRequests):
+		c.JSON(http.StatusTooManyRequests, httpx.AppError{
+			Code:    "too_many_requests",
+			Message: "please wait before requesting a new code",
+		})
 	case errors.Is(err, ErrUnauthorized), errors.Is(err, ErrNotFound):
 		httpx.WriteError(c, httpx.ErrUnauthorized)
 	case errors.Is(err, ErrConflict):
@@ -45,8 +63,8 @@ func (h *Handler) RegisterPublic(rg *gin.RouterGroup) {
 		auth.POST("/refresh", h.refresh)
 		auth.POST("/oauth/google", h.oauthGoogle)
 		auth.POST("/oauth/apple", h.oauthApple)
-		auth.POST("/email/otp/request", h.requestEmailOTP)
-		auth.POST("/email/otp/verify", h.verifyEmailOTP)
+		auth.POST("/email/verify", h.verifyEmail)
+		auth.POST("/email/otp/resend", h.resendOTP)
 		auth.POST("/phone/firebase", h.phoneFirebase)
 	}
 }
@@ -62,24 +80,20 @@ func (h *Handler) RegisterAuthed(rg *gin.RouterGroup) {
 	}
 }
 
-// SignUp handles user registration.
+// signUp handles user registration.
 //
 // @Summary Register a new user
-// @Description Creates a new user account and returns access and refresh tokens
+// @Description Creates an unverified account, fires OTP email asynchronously, and returns a verification token (no app tokens).
 // @Tags auth
 // @Accept json
 // @Produce json
 // @Param request body SignUpRequest true "Sign up payload"
-// @Success 201 {object} AuthResponse
-// @Failure 422 {object} httpx.AppError
+// @Success 201 {object} SignUpResponse
 // @Failure 409 {object} httpx.AppError
+// @Failure 422 {object} httpx.AppError
 // @Router /auth/signup [post]
 func (h *Handler) signUp(c *gin.Context) {
 	var req SignUpRequest
-	// fmt.Println("auth/signup request received")
-	// body, _ := io.ReadAll(c.Request.Body)
-	// fmt.Println("Request Body : " + string(body))
-
 	if err := c.ShouldBindJSON(&req); err != nil {
 		httpx.BadRequest(c, "invalid request body", nil)
 		return
@@ -97,16 +111,17 @@ func (h *Handler) signUp(c *gin.Context) {
 	httpx.Created(c, resp)
 }
 
-// Login authenticates a user.
+// login authenticates a user.
 //
 // @Summary Login
-// @Description Authenticates a user with email and password, returns tokens
+// @Description Authenticates a user with email and password, returns tokens. Unverified users receive a 403 with a verification token to resume the OTP flow.
 // @Tags auth
 // @Accept json
 // @Produce json
 // @Param request body LoginRequest true "Login payload"
 // @Success 200 {object} AuthResponse
 // @Failure 401 {object} httpx.AppError
+// @Failure 403 {object} unverifiedEnvelope
 // @Failure 422 {object} httpx.AppError
 // @Router /auth/login [post]
 func (h *Handler) login(c *gin.Context) {
@@ -128,7 +143,7 @@ func (h *Handler) login(c *gin.Context) {
 	httpx.OK(c, resp)
 }
 
-// Refresh refreshes an access token.
+// refresh refreshes an access token.
 //
 // @Summary Refresh access token
 // @Description Issues a new access token given a valid refresh token
@@ -160,7 +175,7 @@ func (h *Handler) refresh(c *gin.Context) {
 	httpx.OK(c, resp)
 }
 
-// Logout revokes the refresh token.
+// logout revokes the refresh token.
 //
 // @Summary Logout
 // @Description Revokes the presented refresh token
@@ -237,6 +252,69 @@ func (h *Handler) oauthApple(c *gin.Context) {
 	httpx.OK(c, resp)
 }
 
+// verifyEmail verifies email with OTP.
+//
+// @Summary Verify email with OTP
+// @Description Exchanges a verification token + OTP code for full auth tokens. Marks the account as verified.
+// @Tags auth
+// @Accept json
+// @Produce json
+// @Param request body VerifyEmailRequest true "Verification token and OTP code"
+// @Success 200 {object} AuthResponse
+// @Failure 400 {object} httpx.AppError
+// @Failure 422 {object} httpx.AppError
+// @Router /auth/email/verify [post]
+func (h *Handler) verifyEmail(c *gin.Context) {
+	var req VerifyEmailRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.BadRequest(c, "invalid request body", nil)
+		return
+	}
+	if err := validator.Validate(req); err != nil {
+		httpx.ValidationError(c, err.Error())
+		return
+	}
+
+	resp, err := h.svc.VerifyEmail(c.Request.Context(), req)
+	if err != nil {
+		writeAuthError(c, err)
+		return
+	}
+	httpx.OK(c, resp)
+}
+
+// resendOTP resends an OTP to the user.
+//
+// @Summary Resend OTP
+// @Description Rotates the OTP and verification token for an unverified user. Subject to 30-second cooldown.
+// @Tags auth
+// @Accept json
+// @Produce json
+// @Param request body ResendOTPRequest true "Current verification token"
+// @Success 200 {object} SignUpResponse
+// @Failure 400 {object} httpx.AppError
+// @Failure 422 {object} httpx.AppError
+// @Failure 429 {object} httpx.AppError
+// @Router /auth/email/otp/resend [post]
+func (h *Handler) resendOTP(c *gin.Context) {
+	var req ResendOTPRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.BadRequest(c, "invalid request body", nil)
+		return
+	}
+	if err := validator.Validate(req); err != nil {
+		httpx.ValidationError(c, err.Error())
+		return
+	}
+
+	resp, err := h.svc.ResendOTP(c.Request.Context(), req)
+	if err != nil {
+		writeAuthError(c, err)
+		return
+	}
+	httpx.OK(c, resp)
+}
+
 // verifyFaceScan verifies a face scan and updates gender verification.
 //
 // @Summary Verify face scan
@@ -295,70 +373,12 @@ func (h *Handler) me(c *gin.Context) {
 		return
 	}
 
-	user, err := h.svc.Me(c.Request.Context(), userID)
+	user, onboardingDone, err := h.svc.Me(c.Request.Context(), userID)
 	if err != nil {
 		httpx.WriteError(c, err)
 		return
 	}
-	httpx.OK(c, user.ToResponse())
-}
-
-// requestEmailOTP sends a one-time passcode to the provided email address.
-//
-// @Summary Request email OTP
-// @Description Sends a verification code to the user's email. Always returns 200 to prevent email enumeration.
-// @Tags auth
-// @Accept json
-// @Produce json
-// @Param request body RequestEmailOTPRequest true "Email address"
-// @Success 200 {object} map[string]any
-// @Failure 422 {object} httpx.AppError
-// @Router /auth/email/otp/request [post]
-func (h *Handler) requestEmailOTP(c *gin.Context) {
-	var req RequestEmailOTPRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		httpx.BadRequest(c, "invalid request body", nil)
-		return
-	}
-	if err := validator.Validate(req); err != nil {
-		httpx.ValidationError(c, err.Error())
-		return
-	}
-	if err := h.svc.RequestEmailOTP(c.Request.Context(), req.Email); err != nil {
-		writeAuthError(c, err)
-		return
-	}
-	httpx.OK(c, gin.H{}) // always 200 {} — anti-enumeration
-}
-
-// verifyEmailOTP verifies the submitted OTP and issues auth tokens on success.
-//
-// @Summary Verify email OTP
-// @Description Verifies the one-time passcode sent to the user's email and returns auth tokens
-// @Tags auth
-// @Accept json
-// @Produce json
-// @Param request body VerifyEmailOTPRequest true "Email + OTP code"
-// @Success 200 {object} AuthResponse
-// @Failure 400 {object} httpx.AppError
-// @Failure 422 {object} httpx.AppError
-// @Router /auth/email/otp/verify [post]
-func (h *Handler) verifyEmailOTP(c *gin.Context) {
-	var req VerifyEmailOTPRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		httpx.BadRequest(c, "invalid request body", nil)
-		return
-	}
-	if err := validator.Validate(req); err != nil {
-		httpx.ValidationError(c, err.Error())
-		return
-	}
-	resp, err := h.svc.VerifyEmailOTP(c.Request.Context(), req.Email, req.Code)
-	if err != nil {
-		writeAuthError(c, err)
-		return
-	}
-	httpx.OK(c, resp)
+	httpx.OK(c, user.ToResponse(onboardingDone))
 }
 
 // phoneFirebase authenticates a user via a Firebase phone ID token.
@@ -368,7 +388,7 @@ func (h *Handler) verifyEmailOTP(c *gin.Context) {
 // @Tags auth
 // @Accept json
 // @Produce json
-// @Param request body PhoneFirebaseRequest true "Firebase ID token"
+// @Param request body PhoneFirebaseRequest true "Firebase ID token with country_code and phone_number"
 // @Success 200 {object} AuthResponse
 // @Failure 400 {object} httpx.AppError
 // @Failure 401 {object} httpx.AppError
@@ -384,7 +404,7 @@ func (h *Handler) phoneFirebase(c *gin.Context) {
 		httpx.ValidationError(c, err.Error())
 		return
 	}
-	resp, err := h.svc.PhoneFirebaseLogin(c.Request.Context(), req.IDToken)
+	resp, err := h.svc.PhoneFirebaseLogin(c.Request.Context(), req)
 	if err != nil {
 		writeAuthError(c, err)
 		return
@@ -396,8 +416,10 @@ func (h *Handler) phoneFirebase(c *gin.Context) {
 //
 // @Summary      Mint Supabase JWT
 // @Description  Returns a fresh Supabase ES256 JWT for direct Supabase PostgREST / Realtime / Storage access.
-//               Soft-fail: if the ES256 signing key is not configured, returns 200 with empty token fields.
-//               Call this when the mobile client's supabase_token has expired or was not received on login.
+//
+//	Soft-fail: if the ES256 signing key is not configured, returns 200 with empty token fields.
+//	Call this when the mobile client's supabase_token has expired or was not received on login.
+//
 // @Tags         auth
 // @Produce      json
 // @Security     BearerAuth

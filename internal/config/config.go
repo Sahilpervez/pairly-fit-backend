@@ -81,9 +81,10 @@ type Config struct {
 		From string
 	}
 	OTP struct {
-		Length      int
-		TTL         time.Duration
-		MaxAttempts int
+		Length         int
+		TTL            time.Duration
+		MaxAttempts    int
+		ResendCooldown time.Duration
 	}
 	Firebase struct {
 		CredentialsPath string
@@ -187,12 +188,17 @@ func Load() (*Config, error) {
 	cfg.SMTP.From = getEnv("SMTP_FROM", "no-reply@pairly.fit")
 
 	cfg.OTP.Length = getIntEnv("OTP_LENGTH", 6)
-	otpTTL, err := time.ParseDuration(getEnv("OTP_TTL", "10m"))
+	otpTTL, err := time.ParseDuration(getEnv("OTP_TTL", "3m"))
 	if err != nil {
 		return nil, fmt.Errorf("invalid OTP_TTL: %w", err)
 	}
 	cfg.OTP.TTL = otpTTL
 	cfg.OTP.MaxAttempts = getIntEnv("OTP_MAX_ATTEMPTS", 5)
+	resendCooldown, err := time.ParseDuration(getEnv("OTP_RESEND_COOLDOWN", "30s"))
+	if err != nil {
+		return nil, fmt.Errorf("invalid OTP_RESEND_COOLDOWN: %w", err)
+	}
+	cfg.OTP.ResendCooldown = resendCooldown
 
 	// FCM block is loaded above; FIREBASE_CREDENTIALS_PATH falls back to FCM path.
 	cfg.Firebase.CredentialsPath = getEnv("FIREBASE_CREDENTIALS_PATH", cfg.FCM.CredentialsPath)

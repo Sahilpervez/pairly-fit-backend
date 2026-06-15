@@ -33,9 +33,16 @@ type AuthRepository interface {
 
 	CreateEmailOTP(ctx context.Context, otp *EmailOTP) error
 	FindActiveEmailOTP(ctx context.Context, userID uuid.UUID) (*EmailOTP, error)
+	FindActiveEmailOTPByToken(ctx context.Context, tokenHash string) (*EmailOTP, error)
 	IncrementEmailOTPAttempts(ctx context.Context, id uuid.UUID) error
 	ConsumeEmailOTP(ctx context.Context, id uuid.UUID) error
 	ConsumeAllUserEmailOTPs(ctx context.Context, userID uuid.UUID) error
+
+	UpdateUserPhoneFields(ctx context.Context, userID uuid.UUID, e164, countryCode, national string) error
+
+	// FindUserWithOnboarding returns the user and whether their profile has
+	// onboarding_completed = true. Returns (user, false, nil) when no profile row exists.
+	FindUserWithOnboarding(ctx context.Context, userID uuid.UUID) (*User, bool, error)
 }
 
 // PGRepository is the PostgreSQL implementation of AuthRepository using GORM.
@@ -269,4 +276,63 @@ func (r *PGRepository) ConsumeAllUserEmailOTPs(ctx context.Context, userID uuid.
 		return fmt.Errorf("consuming all user email otps: %w", err)
 	}
 	return nil
+}
+
+// FindActiveEmailOTPByToken returns the active (unconsumed) OTP whose
+// verify_token_hash matches the given hash.
+func (r *PGRepository) FindActiveEmailOTPByToken(ctx context.Context, tokenHash string) (*EmailOTP, error) {
+	var otp EmailOTP
+	if err := r.db.WithContext(ctx).
+		Where("verify_token_hash = ? AND consumed_at IS NULL", tokenHash).
+		Order("created_at DESC").
+		First(&otp).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("finding otp by token: %w", err)
+	}
+	return &otp, nil
+}
+
+// UpdateUserPhoneFields writes phone, phone_country_code, and phone_national atomically.
+func (r *PGRepository) UpdateUserPhoneFields(ctx context.Context, userID uuid.UUID, e164, countryCode, national string) error {
+	if err := r.db.WithContext(ctx).
+		Model(&User{}).
+		Where("id = ?", userID).
+		Updates(map[string]any{
+			"phone":              e164,
+			"phone_country_code": countryCode,
+			"phone_national":     national,
+			"phone_verified":     true,
+			"phone_verified_at":  gorm.Expr("NOW()"),
+		}).Error; err != nil {
+		return fmt.Errorf("updating phone fields: %w", err)
+	}
+	return nil
+}
+
+// FindUserWithOnboarding returns the user and whether their profile has
+// onboarding_completed = true. Returns (user, false, nil) when no profile row exists.
+func (r *PGRepository) FindUserWithOnboarding(ctx context.Context, userID uuid.UUID) (*User, bool, error) {
+	type result struct {
+		User
+		OnboardingCompleted bool `gorm:"column:onboarding_completed"`
+	}
+	var row result
+	if err := r.db.WithContext(ctx).
+		Raw(`SELECT u.*, COALESCE(p.onboarding_completed, false) AS onboarding_completed
+             FROM users u
+             LEFT JOIN profiles p ON p.user_id = u.id
+             WHERE u.id = ? AND u.deleted_at IS NULL
+             LIMIT 1`, userID).
+		Scan(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, false, ErrNotFound
+		}
+		return nil, false, fmt.Errorf("finding user with onboarding: %w", err)
+	}
+	if row.User.ID == uuid.Nil {
+		return nil, false, ErrNotFound
+	}
+	return &row.User, row.OnboardingCompleted, nil
 }

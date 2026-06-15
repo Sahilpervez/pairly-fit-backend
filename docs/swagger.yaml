@@ -82,6 +82,9 @@ definitions:
     properties:
       access_token:
         type: string
+      auth_mode:
+        description: '"signup" | "signin"'
+        type: string
       expires_in:
         type: integer
       refresh_token:
@@ -126,10 +129,18 @@ definitions:
     type: object
   internal_auth.PhoneFirebaseRequest:
     properties:
+      country_code:
+        description: e.g. "+1"
+        type: string
       id_token:
         type: string
+      phone_number:
+        description: e.g. "4155552671"
+        type: string
     required:
+    - country_code
     - id_token
+    - phone_number
     type: object
   internal_auth.RefreshRequest:
     properties:
@@ -138,12 +149,12 @@ definitions:
     required:
     - refresh_token
     type: object
-  internal_auth.RequestEmailOTPRequest:
+  internal_auth.ResendOTPRequest:
     properties:
-      email:
+      verification_token:
         type: string
     required:
-    - email
+    - verification_token
     type: object
   internal_auth.SignUpRequest:
     properties:
@@ -156,6 +167,16 @@ definitions:
     - email
     - password
     type: object
+  internal_auth.SignUpResponse:
+    properties:
+      email:
+        type: string
+      expires_in:
+        description: seconds (same as OTP TTL)
+        type: integer
+      verification_token:
+        type: string
+    type: object
   internal_auth.SupabaseTokenResponse:
     properties:
       supabase_token:
@@ -163,30 +184,57 @@ definitions:
       supabase_token_expires_in:
         type: integer
     type: object
+  internal_auth.UnverifiedLoginData:
+    properties:
+      expires_in:
+        type: integer
+      verification_token:
+        type: string
+    type: object
   internal_auth.UserResponse:
     properties:
+      country_code:
+        description: null for email-only accounts
+        type: string
       created_at:
         type: string
       email:
+        description: null for phone-only accounts
         type: string
       id:
         type: string
       is_premium:
         type: boolean
+      onboarding_completed:
+        description: from profiles JOIN
+        type: boolean
+      phone:
+        description: null for email-only accounts
+        type: string
+      phone_number:
+        description: null for email-only accounts
+        type: string
       role:
         type: string
       verified_gender:
         type: string
     type: object
-  internal_auth.VerifyEmailOTPRequest:
+  internal_auth.VerifyEmailRequest:
     properties:
       code:
         type: string
-      email:
+      verification_token:
         type: string
     required:
     - code
-    - email
+    - verification_token
+    type: object
+  internal_auth.unverifiedEnvelope:
+    properties:
+      data:
+        $ref: '#/definitions/internal_auth.UnverifiedLoginData'
+      error:
+        $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
     type: object
   internal_booking.BookingResponse:
     properties:
@@ -936,47 +984,54 @@ paths:
       summary: Unban a user (admin)
       tags:
       - admin
-  /auth/email/otp/request:
+  /auth/email/otp/resend:
     post:
       consumes:
       - application/json
-      description: Sends a verification code to the user's email. Always returns 200
-        to prevent email enumeration.
+      description: Rotates the OTP and verification token for an unverified user.
+        Subject to 30-second cooldown.
       parameters:
-      - description: Email address
+      - description: Current verification token
         in: body
         name: request
         required: true
         schema:
-          $ref: '#/definitions/internal_auth.RequestEmailOTPRequest'
+          $ref: '#/definitions/internal_auth.ResendOTPRequest'
       produces:
       - application/json
       responses:
         "200":
           description: OK
           schema:
-            additionalProperties: true
-            type: object
+            $ref: '#/definitions/internal_auth.SignUpResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
         "422":
           description: Unprocessable Entity
           schema:
             $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-      summary: Request email OTP
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      summary: Resend OTP
       tags:
       - auth
-  /auth/email/otp/verify:
+  /auth/email/verify:
     post:
       consumes:
       - application/json
-      description: Verifies the one-time passcode sent to the user's email and returns
-        auth tokens
+      description: Exchanges a verification token + OTP code for full auth tokens.
+        Marks the account as verified.
       parameters:
-      - description: Email + OTP code
+      - description: Verification token and OTP code
         in: body
         name: request
         required: true
         schema:
-          $ref: '#/definitions/internal_auth.VerifyEmailOTPRequest'
+          $ref: '#/definitions/internal_auth.VerifyEmailRequest'
       produces:
       - application/json
       responses:
@@ -992,7 +1047,7 @@ paths:
           description: Unprocessable Entity
           schema:
             $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-      summary: Verify email OTP
+      summary: Verify email with OTP
       tags:
       - auth
   /auth/face-scan/verify:
@@ -1031,7 +1086,8 @@ paths:
     post:
       consumes:
       - application/json
-      description: Authenticates a user with email and password, returns tokens
+      description: Authenticates a user with email and password, returns tokens. Unverified
+        users receive a 403 with a verification token to resume the OTP flow.
       parameters:
       - description: Login payload
         in: body
@@ -1050,6 +1106,10 @@ paths:
           description: Unauthorized
           schema:
             $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_auth.unverifiedEnvelope'
         "422":
           description: Unprocessable Entity
           schema:
@@ -1172,7 +1232,7 @@ paths:
       description: Verifies a Firebase phone ID token and returns auth tokens, creating
         an account if needed
       parameters:
-      - description: Firebase ID token
+      - description: Firebase ID token with country_code and phone_number
         in: body
         name: request
         required: true
@@ -1230,7 +1290,8 @@ paths:
     post:
       consumes:
       - application/json
-      description: Creates a new user account and returns access and refresh tokens
+      description: Creates an unverified account, fires OTP email asynchronously,
+        and returns a verification token (no app tokens).
       parameters:
       - description: Sign up payload
         in: body
@@ -1244,7 +1305,7 @@ paths:
         "201":
           description: Created
           schema:
-            $ref: '#/definitions/internal_auth.AuthResponse'
+            $ref: '#/definitions/internal_auth.SignUpResponse'
         "409":
           description: Conflict
           schema:

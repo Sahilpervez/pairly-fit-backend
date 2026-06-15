@@ -18,10 +18,21 @@ import (
 )
 
 var (
-	ErrUnauthorized = errors.New("unauthorized")
-	ErrBadRequest   = errors.New("bad request")
-	ErrConflict     = errors.New("conflict")
+	ErrUnauthorized    = errors.New("unauthorized")
+	ErrBadRequest      = errors.New("bad request")
+	ErrConflict        = errors.New("conflict")
+	ErrTooManyRequests = errors.New("too many requests")
 )
+
+// UnverifiedLoginError is returned when a login attempt is made by a user
+// whose email is not yet verified. It carries the verification token so the
+// handler can surface it in the 403 response body.
+type UnverifiedLoginError struct {
+	VerificationToken string
+	ExpiresIn         int
+}
+
+func (e *UnverifiedLoginError) Error() string { return "email_not_verified" }
 
 // OutboxEnqueuer is the consumer-local interface for auth.Service.
 // Satisfied structurally by *outbox.StubEnqueuer (B1) and *outbox.Service (B2+).
@@ -68,31 +79,61 @@ func NewService(
 	}
 }
 
-// SignUp registers a new user and returns tokens.
-func (s *Service) SignUp(ctx context.Context, req SignUpRequest) (*AuthResponse, error) {
-	hashed, err := bcrypt.GenerateFromPassword([]byte(req.Password), 12)
+// SignUp registers a new unverified user, fires an OTP email in the background,
+// and returns a verification token (no app tokens).
+func (s *Service) SignUp(ctx context.Context, req SignUpRequest) (*SignUpResponse, error) {
+	emailVal := NormalizeEmail(req.Email)
+
+	existing, err := s.repo.FindUserByEmail(ctx, emailVal)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return nil, fmt.Errorf("checking existing user: %w", err)
+	}
+
+	var user *User
+	if existing != nil {
+		if existing.IsEmailVerified {
+			return nil, ErrConflict
+		}
+		// Unverified existing user — resend path.
+		user = existing
+	} else {
+		hashed, err := bcrypt.GenerateFromPassword([]byte(req.Password), 12)
+		if err != nil {
+			return nil, fmt.Errorf("hashing password: %w", err)
+		}
+		user = &User{
+			ID:              uuid.New(),
+			Email:           &emailVal,
+			PasswordHash:    stringPtr(string(hashed)),
+			Role:            string(domain.RoleUser),
+			VerifiedGender:  string(domain.GenderUnverified),
+			IsEmailVerified: false,
+		}
+		if err := s.repo.CreateUser(ctx, user); err != nil {
+			return nil, fmt.Errorf("creating user: %w", err)
+		}
+	}
+
+	verifyToken, expiresIn, err := s.issueOTPAndToken(ctx, user)
 	if err != nil {
-		return nil, fmt.Errorf("hashing password: %w", err)
+		return nil, fmt.Errorf("issuing otp: %w", err)
 	}
 
-	emailVal := req.Email
-	user := &User{
-		ID:             uuid.New(),
-		Email:          &emailVal,
-		PasswordHash:   stringPtr(string(hashed)),
-		Role:           string(domain.RoleUser),
-		VerifiedGender: string(domain.GenderUnverified),
+	emailOut := ""
+	if user.Email != nil {
+		emailOut = *user.Email
 	}
-	if err := s.repo.CreateUser(ctx, user); err != nil {
-		return nil, fmt.Errorf("creating user: %w", err)
-	}
-
-	return s.issueTokens(ctx, user)
+	return &SignUpResponse{
+		VerificationToken: verifyToken,
+		ExpiresIn:         expiresIn,
+		Email:             emailOut,
+	}, nil
 }
 
 // Login authenticates a user and returns tokens.
+// Returns *UnverifiedLoginError when the user's email is not yet verified.
 func (s *Service) Login(ctx context.Context, req LoginRequest) (*AuthResponse, error) {
-	user, err := s.repo.FindUserByEmail(ctx, req.Email)
+	user, err := s.repo.FindUserByEmail(ctx, NormalizeEmail(req.Email))
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return nil, ErrUnauthorized
@@ -108,13 +149,25 @@ func (s *Service) Login(ctx context.Context, req LoginRequest) (*AuthResponse, e
 		return nil, ErrUnauthorized
 	}
 
+	// Gate: unverified users cannot receive app tokens.
+	if !user.IsEmailVerified {
+		verifyToken, expiresIn, err := s.issueOTPAndToken(ctx, user)
+		if err != nil {
+			return nil, fmt.Errorf("issuing otp for unverified login: %w", err)
+		}
+		return nil, &UnverifiedLoginError{
+			VerificationToken: verifyToken,
+			ExpiresIn:         expiresIn,
+		}
+	}
+
 	now := time.Now()
 	user.LastSeenAt = &now
 	if err := s.repo.UpdateUser(ctx, user); err != nil {
 		return nil, fmt.Errorf("updating last_seen_at: %w", err)
 	}
 
-	return s.issueTokens(ctx, user)
+	return s.issueTokens(ctx, user, "signin")
 }
 
 // RefreshToken takes a raw refresh token and issues a new pair.
@@ -173,11 +226,17 @@ func (s *Service) RefreshToken(ctx context.Context, rawToken string, ip, ua stri
 		return nil, fmt.Errorf("signing access token: %w", err)
 	}
 
+	onboardingDone := false
+	if _, done, err := s.repo.FindUserWithOnboarding(ctx, user.ID); err == nil {
+		onboardingDone = done
+	}
+
 	return &AuthResponse{
+		AuthMode:     "signin",
 		AccessToken:  accessToken,
 		RefreshToken: newRaw,
 		ExpiresIn:    int64(s.cfg.JWT.AccessTTL.Seconds()),
-		User:         user.ToResponse(),
+		User:         user.ToResponse(onboardingDone),
 	}, nil
 }
 
@@ -215,9 +274,11 @@ func (s *Service) OAuthLogin(ctx context.Context, provider string, req OAuthRequ
 		return nil, fmt.Errorf("verifying %s token: %w", provider, err)
 	}
 
+	authMode := "signin"
 	user, err := s.repo.FindUserByOAuth(ctx, provider, claims.Subject)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
+			authMode = "signup"
 			oauthEmail := claims.Email
 			user = &User{
 				ID:             uuid.New(),
@@ -235,7 +296,7 @@ func (s *Service) OAuthLogin(ctx context.Context, provider string, req OAuthRequ
 		}
 	}
 
-	return s.issueTokens(ctx, user)
+	return s.issueTokens(ctx, user, authMode)
 }
 
 // VerifyFaceScan verifies a face scan proof and updates the user's gender.
@@ -264,11 +325,17 @@ func (s *Service) VerifyFaceScan(ctx context.Context, userID uuid.UUID, req Face
 		return nil, fmt.Errorf("signing access token: %w", err)
 	}
 
+	onboardingDone := false
+	if _, done, err := s.repo.FindUserWithOnboarding(ctx, user.ID); err == nil {
+		onboardingDone = done
+	}
+
 	resp := &AuthResponse{
+		AuthMode:     "signin",
 		AccessToken:  accessToken,
 		RefreshToken: "",
 		ExpiresIn:    int64(s.cfg.JWT.AccessTTL.Seconds()),
-		User:         user.ToResponse(),
+		User:         user.ToResponse(onboardingDone),
 	}
 
 	if s.supabaseJWT != nil {
@@ -285,24 +352,30 @@ func (s *Service) VerifyFaceScan(ctx context.Context, userID uuid.UUID, req Face
 	return resp, nil
 }
 
-// Me returns the user for the given ID.
-func (s *Service) Me(ctx context.Context, userID uuid.UUID) (*User, error) {
-	user, err := s.repo.FindUserByID(ctx, userID)
+// Me returns the user for the given ID along with the onboarding flag.
+func (s *Service) Me(ctx context.Context, userID uuid.UUID) (*User, bool, error) {
+	user, onboardingDone, err := s.repo.FindUserWithOnboarding(ctx, userID)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return nil, httpx.ErrNotFound
+			return nil, false, httpx.ErrNotFound
 		}
-		return nil, fmt.Errorf("finding user: %w", err)
+		return nil, false, fmt.Errorf("finding user: %w", err)
 	}
-	return user, nil
+	return user, onboardingDone, nil
 }
 
 // issueTokens creates a new access + refresh token pair for a user,
-// and enqueues user.upsert in a single transaction (B2+).
-func (s *Service) issueTokens(ctx context.Context, user *User) (*AuthResponse, error) {
+// enqueues user.upsert in a single transaction (B2+), and sets auth_mode.
+func (s *Service) issueTokens(ctx context.Context, user *User, authMode string) (*AuthResponse, error) {
 	raw, hash, err := GenerateRefreshToken()
 	if err != nil {
 		return nil, fmt.Errorf("generating refresh token: %w", err)
+	}
+
+	// Always fetch the onboarding flag via profiles JOIN.
+	onboardingDone := false
+	if _, done, ferr := s.repo.FindUserWithOnboarding(ctx, user.ID); ferr == nil {
+		onboardingDone = done
 	}
 
 	var accessToken string
@@ -345,10 +418,11 @@ func (s *Service) issueTokens(ctx context.Context, user *User) (*AuthResponse, e
 	}
 
 	resp := &AuthResponse{
+		AuthMode:     authMode,
 		AccessToken:  accessToken,
 		RefreshToken: raw,
 		ExpiresIn:    int64(s.cfg.JWT.AccessTTL.Seconds()),
-		User:         user.ToResponse(),
+		User:         user.ToResponse(onboardingDone),
 	}
 
 	// Mint Supabase JWT — soft-fail per §J.2 #4.
