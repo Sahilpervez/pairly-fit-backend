@@ -43,6 +43,7 @@ import (
 	"github.com/pairly/fit-backend/internal/coach"
 	"github.com/pairly/fit-backend/internal/config"
 	"github.com/pairly/fit-backend/internal/discovery"
+	"github.com/pairly/fit-backend/internal/platform/cache"
 	"github.com/pairly/fit-backend/internal/domain"
 	"github.com/pairly/fit-backend/internal/event"
 	"github.com/pairly/fit-backend/internal/match"
@@ -141,6 +142,12 @@ func main() {
 		cfg.Outbox.MaxAttempts,
 	)
 
+	cacheClient, err := cache.New(cfg.Cache.ValkeyURL, slogger, cfg.Cache.OpTimeout)
+	if err != nil {
+		slogger.Error("init cache", "error", err)
+		os.Exit(1)
+	}
+
 	var faceVerif auth.Verifier = &auth.StubVerifier{}
 
 	// Repositories
@@ -172,22 +179,22 @@ func main() {
 
 	// Services
 	matchSvc := match.NewService(matchRepo, outboxSvc, database)
-	coachSvc := coach.NewService(coachRepo, coachUsers, slogger)
+	coachSvc := coach.NewService(coachRepo, coachUsers, slogger, cacheClient, cfg.Cache.CatalogTTL)
 	moderationSvc := moderation.NewService(moderationRepo)
 	authSvc := auth.NewService(authRepo, jwt, supabaseJWT, cfg, faceVerif, emailer, fbVerif, outboxSvc, database)
-	userSvc := user.NewService(userRepo, blob, cfg, outboxSvc)
+	userSvc := user.NewService(userRepo, blob, cfg, outboxSvc, cacheClient)
 	eventSvc := event.NewService(eventRepo, cfg.QR.HMACSecret)
 	qrSvc := qr.NewService(qrRepo, cfg.QR.HMACSecret)
-	subscriptionSvc := subscription.NewService(subscriptionRepo, cfg, slogger)
+	subscriptionSvc := subscription.NewService(subscriptionRepo, cfg, slogger, cacheClient)
 	// discoveryUsers is constructed after subscriptionSvc so IsPremium enrichment is in scope.
 	discoveryUsers := &discoveryUserAdapter{inner: userRepo, sub: subscriptionSvc}
 	discoverySvc := discovery.NewService(
 		&discoveryQuotaAdapter{PGRepository: discoveryRepo, sub: subscriptionSvc},
-		discoveryUsers, matchNotifier, outboxSvc, cfg,
+		discoveryUsers, matchNotifier, outboxSvc, cfg, cacheClient,
 	)
 	chatadminSvc := chatadmin.NewService(supabaseClient, slogger)
 	bookingSvc := booking.NewService(bookingRepo, notifSvc, slogger, outboxSvc, database)
-	nutritionistSvc := nutritionist.NewService(nutritionistRepo, nutritionistUsers, bookingRepo, slogger)
+	nutritionistSvc := nutritionist.NewService(nutritionistRepo, nutritionistUsers, bookingRepo, slogger, cacheClient, cfg.Cache.CatalogTTL)
 	upgradeSvc := upgrade.NewService(upgradeRepo, upgradeUsers, upgradeCoach, upgradeNut, cfg, notifSvc, slogger)
 	adminSvc := admin.NewService(adminRepo, outboxSvc)
 

@@ -11,18 +11,27 @@ import (
 
 	"github.com/pairly/fit-backend/internal/config"
 	"github.com/pairly/fit-backend/internal/domain"
+	"github.com/pairly/fit-backend/internal/platform/cache"
 )
 
 // Service handles subscription business logic.
 type Service struct {
-	repo Repository
-	cfg  *config.Config
-	log  *slog.Logger
+	repo           Repository
+	cfg            *config.Config
+	log            *slog.Logger
+	cache          cache.Cache
+	entitlementTTL time.Duration
 }
 
 // NewService creates a new subscription Service.
-func NewService(repo Repository, cfg *config.Config, log *slog.Logger) *Service {
-	return &Service{repo: repo, cfg: cfg, log: log}
+func NewService(repo Repository, cfg *config.Config, log *slog.Logger, c cache.Cache) *Service {
+	return &Service{
+		repo:           repo,
+		cfg:            cfg,
+		log:            log,
+		cache:          c,
+		entitlementTTL: cfg.Cache.EntitlementTTL,
+	}
 }
 
 // effectiveTier resolves the live tier for a user from the DB.
@@ -70,16 +79,24 @@ func (s *Service) IsPremium(ctx context.Context, userID uuid.UUID) bool {
 // With row → reports Tier=string(effectiveTier), Status=row.Status (status text unmodified;
 // lazy-expiry edge: tier reflects entitlement but status text is not auto-flipped per design).
 func (s *Service) GetMine(ctx context.Context, userID uuid.UUID) (SubscriptionResponse, error) {
+	key := entitlementKey(userID)
+	var cached SubscriptionResponse
+	if found, _ := s.cache.GetJSON(ctx, key, &cached); found {
+		return cached, nil
+	}
+
 	sub, err := s.repo.GetNewestByUser(ctx, userID)
 	if err != nil {
 		if err == ErrNotFound {
 			// Synthesized free — no row exists yet.
-			return SubscriptionResponse{
+			resp := SubscriptionResponse{
 				Tier:             string(domain.TierFree),
 				Status:           string(domain.SubActive),
 				StartedAt:        nil,
 				CurrentPeriodEnd: nil,
-			}, nil
+			}
+			_ = s.cache.SetJSON(ctx, key, resp, s.entitlementTTL)
+			return resp, nil
 		}
 		return SubscriptionResponse{}, fmt.Errorf("fetching subscription: %w", err)
 	}
@@ -90,12 +107,14 @@ func (s *Service) GetMine(ctx context.Context, userID uuid.UUID) (SubscriptionRe
 		return SubscriptionResponse{}, err
 	}
 
-	return SubscriptionResponse{
+	resp := SubscriptionResponse{
 		Tier:             string(tier),
 		Status:           sub.Status, // status text unmodified; tier reflects entitlement
 		StartedAt:        &sub.StartedAt,
 		CurrentPeriodEnd: sub.CurrentPeriodEnd,
-	}, nil
+	}
+	_ = s.cache.SetJSON(ctx, key, resp, s.entitlementTTL)
+	return resp, nil
 }
 
 // Checkout is a pure stub — no DB write. Tier does not change until a webhook arrives
@@ -130,6 +149,7 @@ func (s *Service) HandleWebhook(ctx context.Context, req WebhookRequest) (Webhoo
 		return WebhookResponse{}, err
 	}
 
+	_ = s.cache.Del(ctx, entitlementKey(userID))
 	return WebhookResponse{Tier: sub.Tier, Status: sub.Status}, nil
 }
 
@@ -182,6 +202,11 @@ func (s *Service) QuotaToday(ctx context.Context, userID uuid.UUID) (QuotaTodayR
 		SuperlikesLimit: superlikesLimit,
 		IsPremium:       snap.IsPremium,
 	}, nil
+}
+
+// entitlementKey returns the cache key for a user's subscription entitlement.
+func entitlementKey(id uuid.UUID) string {
+	return "pf:subscription:entitlement:" + id.String() + ":v1"
 }
 
 // webhookSecret returns the configured webhook shared secret.

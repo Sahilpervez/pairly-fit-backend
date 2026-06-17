@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
+	"github.com/pairly/fit-backend/internal/platform/cache"
 )
 
 // Sentinel errors mapped to HTTP status at the handler edge via errors.Is.
@@ -39,19 +41,23 @@ type BookingAccessChecker interface {
 
 // Service handles nutritionist business logic.
 type Service struct {
-	repo     Repository
-	userRepo UserRepository
+	repo        Repository
+	userRepo    UserRepository
 	bookingRepo BookingAccessChecker
-	log      *slog.Logger
+	log         *slog.Logger
+	cache       cache.Cache
+	catalogTTL  time.Duration
 }
 
 // NewService creates a new nutritionist Service.
-func NewService(repo Repository, userRepo UserRepository, bookingRepo BookingAccessChecker, log *slog.Logger) *Service {
+func NewService(repo Repository, userRepo UserRepository, bookingRepo BookingAccessChecker, log *slog.Logger, c cache.Cache, catalogTTL time.Duration) *Service {
 	return &Service{
-		repo:     repo,
-		userRepo: userRepo,
+		repo:        repo,
+		userRepo:    userRepo,
 		bookingRepo: bookingRepo,
-		log:      log,
+		log:         log,
+		cache:       c,
+		catalogTTL:  catalogTTL,
 	}
 }
 
@@ -103,7 +109,7 @@ func (s *Service) UpdateProfile(ctx context.Context, nutritionistID uuid.UUID, r
 	}
 
 	profile := &NutritionistProfile{
-		UserID:          nutritionistID,
+		UserID:         nutritionistID,
 		Specialties:    pq.StringArray(req.Specialties),
 		Certifications: strPtr(string(certsJSON)),
 		PlanPriceCents: req.PlanPriceCents,
@@ -114,7 +120,7 @@ func (s *Service) UpdateProfile(ctx context.Context, nutritionistID uuid.UUID, r
 	if err := s.repo.UpsertProfile(ctx, profile); err != nil {
 		return fmt.Errorf("upserting nutritionist profile: %w", err)
 	}
-
+	_ = s.cache.Del(ctx, nutritionistCatalogListKey, nutritionistDetailKey(nutritionistID))
 	return nil
 }
 
@@ -299,6 +305,11 @@ func (s *Service) GetDietPlanContent(ctx context.Context, userID, planID uuid.UU
 // user display info. A failed per-row user lookup degrades that row to a
 // name-less card rather than failing the whole catalog.
 func (s *Service) ListNutritionists(ctx context.Context) ([]NutritionistListResponse, error) {
+	var cached []NutritionistListResponse
+	if found, _ := s.cache.GetJSON(ctx, nutritionistCatalogListKey, &cached); found {
+		return cached, nil
+	}
+
 	rows, err := s.repo.ListNutritionists(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("listing nutritionists: %w", err)
@@ -328,11 +339,20 @@ func (s *Service) ListNutritionists(ctx context.Context) ([]NutritionistListResp
 		}
 		result = append(result, resp)
 	}
+	_ = s.cache.SetJSON(ctx, nutritionistCatalogListKey, result, s.catalogTTL)
 	return result, nil
 }
 
 func strPtr(s string) *string {
 	return &s
+}
+
+// nutritionistCatalogListKey is the cache key for the full nutritionist list.
+const nutritionistCatalogListKey = "pf:nutritionist:catalog:list:v1"
+
+// nutritionistDetailKey returns the cache key for a single nutritionist's detail.
+func nutritionistDetailKey(id uuid.UUID) string {
+	return "pf:nutritionist:catalog:" + id.String() + ":v1"
 }
 
 // Compile-time interface check

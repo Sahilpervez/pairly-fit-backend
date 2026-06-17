@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/pairly/fit-backend/internal/config"
+	"github.com/pairly/fit-backend/internal/platform/cache/cachetest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -179,7 +180,7 @@ func TestSwipe_MutualMatch_EnqueuesConversationCreateDM(t *testing.T) {
 		},
 	}
 
-	svc := NewService(repo, &fakeUserRepository{}, nil, enqueuer, minimalConfig())
+	svc := NewService(repo, &fakeUserRepository{}, nil, enqueuer, minimalConfig(), cachetest.NewFakeCache())
 	resp, err := svc.Swipe(context.Background(), swiperID, SwipeRequest{
 		TargetID: targetID,
 		Action:   "like",
@@ -212,7 +213,7 @@ func TestSwipe_NoMatch_NoEnqueue(t *testing.T) {
 		},
 	}
 
-	svc := NewService(repo, &fakeUserRepository{}, nil, enqueuer, minimalConfig())
+	svc := NewService(repo, &fakeUserRepository{}, nil, enqueuer, minimalConfig(), cachetest.NewFakeCache())
 	resp, err := svc.Swipe(context.Background(), swiperID, SwipeRequest{
 		TargetID: targetID,
 		Action:   "like",
@@ -250,7 +251,7 @@ func TestSwipe_IdempotentRematch_NoSecondEnqueue(t *testing.T) {
 		},
 	}
 
-	svc := NewService(repo, &fakeUserRepository{}, nil, enqueuer, minimalConfig())
+	svc := NewService(repo, &fakeUserRepository{}, nil, enqueuer, minimalConfig(), cachetest.NewFakeCache())
 	resp, err := svc.Swipe(context.Background(), swiperID, SwipeRequest{
 		TargetID: targetID,
 		Action:   "like",
@@ -280,7 +281,7 @@ func TestSwipe_NilEnqueuer_DoesNotPanic(t *testing.T) {
 	}
 
 	// nil enqueuer — service must not panic and must fall back to match-only create.
-	svc := NewService(repo, &fakeUserRepository{}, nil, nil, minimalConfig())
+	svc := NewService(repo, &fakeUserRepository{}, nil, nil, minimalConfig(), cachetest.NewFakeCache())
 
 	assert.NotPanics(t, func() {
 		resp, err := svc.Swipe(context.Background(), swiperID, SwipeRequest{
@@ -310,7 +311,7 @@ func TestSwipe_MatchRepoError_Propagates(t *testing.T) {
 		},
 	}
 
-	svc := NewService(repo, &fakeUserRepository{}, nil, enqueuer, minimalConfig())
+	svc := NewService(repo, &fakeUserRepository{}, nil, enqueuer, minimalConfig(), cachetest.NewFakeCache())
 	_, err := svc.Swipe(context.Background(), swiperID, SwipeRequest{
 		TargetID: targetID,
 		Action:   "like",

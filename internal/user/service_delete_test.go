@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/pairly/fit-backend/internal/platform/cache/cachetest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -117,7 +118,8 @@ func (o *fakeOutbox) Enqueue(_ context.Context, _ *gorm.DB, eventType string, ag
 func TestService_DeleteAccount_HappyPath(t *testing.T) {
 	repo := &fakeDeleteRepo{}
 	outbox := &fakeOutbox{}
-	svc := &Service{repo: repo, outbox: outbox}
+	fc := cachetest.NewFakeCache()
+	svc := &Service{repo: repo, outbox: outbox, cache: fc}
 
 	userID := uuid.New()
 	err := svc.DeleteAccount(context.Background(), userID)
@@ -125,6 +127,8 @@ func TestService_DeleteAccount_HappyPath(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, repo.recorded, 1, "repo.DeleteAccount must be called exactly once")
 	assert.Equal(t, userID, repo.recorded[0].userID, "repo must receive the correct userID")
+	assert.Contains(t, fc.Dels, profileKey(userID),
+		"a successful soft-delete must invalidate the cached profile")
 }
 
 // TestService_DeleteAccount_PropagatesRepoError verifies that a repository
@@ -133,13 +137,16 @@ func TestService_DeleteAccount_PropagatesRepoError(t *testing.T) {
 	repoErr := errors.New("db connection lost")
 	repo := &fakeDeleteRepo{deleteAccountErr: repoErr}
 	outbox := &fakeOutbox{}
-	svc := &Service{repo: repo, outbox: outbox}
+	fc := cachetest.NewFakeCache()
+	svc := &Service{repo: repo, outbox: outbox, cache: fc}
 
 	err := svc.DeleteAccount(context.Background(), uuid.New())
 
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, repoErr) || err.Error() == repoErr.Error(),
 		"service must propagate the repo error; got: %v", err)
+	assert.Empty(t, fc.Dels,
+		"on repo error the cache must NOT be invalidated (Del fires only after a successful write)")
 }
 
 // TestService_DeleteAccount_EnqueuesUserDelete verifies that the service
@@ -154,7 +161,7 @@ func TestService_DeleteAccount_PropagatesRepoError(t *testing.T) {
 func TestService_DeleteAccount_EnqueuesUserDelete(t *testing.T) {
 	repo := &fakeDeleteRepo{}
 	outbox := &fakeOutbox{}
-	svc := &Service{repo: repo, outbox: outbox}
+	svc := &Service{repo: repo, outbox: outbox, cache: cachetest.NewFakeCache()}
 
 	userID := uuid.New()
 	err := svc.DeleteAccount(context.Background(), userID)

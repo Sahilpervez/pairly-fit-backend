@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/pairly/fit-backend/internal/config"
 	"github.com/pairly/fit-backend/internal/domain"
+	"github.com/pairly/fit-backend/internal/platform/cache"
 	"github.com/pairly/fit-backend/internal/platform/geo"
 	"github.com/pairly/fit-backend/internal/storage"
 	"gorm.io/gorm"
@@ -26,24 +27,37 @@ type OutboxEnqueuer interface {
 
 // Service handles user profile business logic.
 type Service struct {
-	repo    UserRepository
-	storage storage.BlobStore
-	cfg     *config.Config
-	outbox  OutboxEnqueuer
+	repo       UserRepository
+	storage    storage.BlobStore
+	cfg        *config.Config
+	outbox     OutboxEnqueuer
+	cache      cache.Cache
+	profileTTL time.Duration
 }
 
 // NewService creates a new user Service.
-func NewService(repo UserRepository, storage storage.BlobStore, cfg *config.Config, outbox OutboxEnqueuer) *Service {
+func NewService(repo UserRepository, storage storage.BlobStore, cfg *config.Config, outbox OutboxEnqueuer, c cache.Cache) *Service {
 	return &Service{
-		repo:    repo,
-		storage: storage,
-		cfg:     cfg,
-		outbox:  outbox,
+		repo:       repo,
+		storage:    storage,
+		cfg:        cfg,
+		outbox:     outbox,
+		cache:      c,
+		profileTTL: cfg.Cache.ProfileTTL,
 	}
 }
 
 // GetProfile returns the full profile for the authenticated user.
 func (s *Service) GetProfile(ctx context.Context, userID uuid.UUID, verifiedGender string) (*ProfileResponse, error) {
+	key := profileKey(userID)
+	var cached ProfileResponse
+	if found, _ := s.cache.GetJSON(ctx, key, &cached); found {
+		// verifiedGender comes from the JWT claim, not the DB, so it must never
+		// be stored in the cache. Stamp it onto the hit before returning.
+		cached.VerifiedGender = verifiedGender
+		return &cached, nil
+	}
+
 	p, err := s.repo.GetProfile(ctx, userID)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
@@ -108,7 +122,7 @@ func (s *Service) GetProfile(ctx context.Context, userID uuid.UUID, verifiedGend
 		domain.Role(p.FitnessLevel) == domain.RoleCoach ||
 		domain.Role(p.FitnessLevel) == domain.RoleNutritionist
 
-	return &ProfileResponse{
+	resp := &ProfileResponse{
 		ID:             userID,
 		DisplayName:    displayName,
 		Age:            age,
@@ -126,7 +140,9 @@ func (s *Service) GetProfile(ctx context.Context, userID uuid.UUID, verifiedGend
 		VerifiedGender: verifiedGender,
 		OnboardingDone: p.OnboardingDone,
 		IsPremium:      isPremium,
-	}, nil
+	}
+	_ = s.cache.SetJSON(ctx, key, resp, s.profileTTL)
+	return resp, nil
 }
 
 // GetPublicProfile returns the public view of another user's profile.
@@ -160,6 +176,7 @@ func (s *Service) UpdateProfile(ctx context.Context, userID uuid.UUID, req *Onbo
 	if err := s.repo.UpsertProfile(ctx, p); err != nil {
 		return fmt.Errorf("upserting profile: %w", err)
 	}
+	_ = s.cache.Del(ctx, profileKey(userID))
 	return nil
 }
 
@@ -169,6 +186,7 @@ func (s *Service) SetLocation(ctx context.Context, userID uuid.UUID, lat, lng fl
 	if err := s.repo.SetLocation(ctx, userID, lat, lng, hash); err != nil {
 		return fmt.Errorf("setting location: %w", err)
 	}
+	_ = s.cache.Del(ctx, profileKey(userID))
 	return nil
 }
 
@@ -180,6 +198,7 @@ func (s *Service) SetWomenOnlyMode(ctx context.Context, userID uuid.UUID, enable
 	if err := s.repo.SetWomenOnlyMode(ctx, userID, enabled); err != nil {
 		return fmt.Errorf("setting women_only_mode: %w", err)
 	}
+	_ = s.cache.Del(ctx, profileKey(userID))
 	return nil
 }
 
@@ -202,6 +221,7 @@ func (s *Service) AddPhoto(ctx context.Context, userID uuid.UUID, url string, po
 	if err := s.repo.AddPhoto(ctx, photo); err != nil {
 		return fmt.Errorf("adding photo: %w", err)
 	}
+	_ = s.cache.Del(ctx, profileKey(userID))
 	return nil
 }
 
@@ -210,6 +230,7 @@ func (s *Service) DeletePhoto(ctx context.Context, photoID, userID uuid.UUID) er
 	if err := s.repo.DeletePhoto(ctx, photoID, userID); err != nil {
 		return fmt.Errorf("deleting photo: %w", err)
 	}
+	_ = s.cache.Del(ctx, profileKey(userID))
 	return nil
 }
 
@@ -218,6 +239,7 @@ func (s *Service) ReorderPhotos(ctx context.Context, userID uuid.UUID, positions
 	if err := s.repo.ReorderPhotos(ctx, userID, positions); err != nil {
 		return fmt.Errorf("reordering photos: %w", err)
 	}
+	_ = s.cache.Del(ctx, profileKey(userID))
 	return nil
 }
 
@@ -226,6 +248,7 @@ func (s *Service) SetInterests(ctx context.Context, userID uuid.UUID, interestID
 	if err := s.repo.SetInterests(ctx, userID, interestIDs); err != nil {
 		return fmt.Errorf("setting interests: %w", err)
 	}
+	_ = s.cache.Del(ctx, profileKey(userID))
 	return nil
 }
 
@@ -234,6 +257,7 @@ func (s *Service) SetWorkoutTimings(ctx context.Context, userID uuid.UUID, slots
 	if err := s.repo.SetWorkoutTimings(ctx, userID, slots); err != nil {
 		return fmt.Errorf("setting workout timings: %w", err)
 	}
+	_ = s.cache.Del(ctx, profileKey(userID))
 	return nil
 }
 
@@ -242,6 +266,7 @@ func (s *Service) SetFitnessGoals(ctx context.Context, userID uuid.UUID, goals [
 	if err := s.repo.SetFitnessGoals(ctx, userID, goals); err != nil {
 		return fmt.Errorf("setting fitness goals: %w", err)
 	}
+	_ = s.cache.Del(ctx, profileKey(userID))
 	return nil
 }
 
@@ -250,12 +275,18 @@ func (s *Service) CompleteOnboarding(ctx context.Context, userID uuid.UUID) erro
 	if err := s.repo.CompleteOnboarding(ctx, userID); err != nil {
 		return fmt.Errorf("completing onboarding: %w", err)
 	}
+	_ = s.cache.Del(ctx, profileKey(userID))
 	return nil
 }
 
 // GetInterestsAll returns all seed interests.
 func (s *Service) GetInterestsAll(ctx context.Context) ([]Interest, error) {
 	return s.repo.GetInterestsAll(ctx)
+}
+
+// profileKey returns the cache key for a user's profile.
+func profileKey(id uuid.UUID) string {
+	return "pf:user:profile:" + id.String() + ":v1"
 }
 
 // DeleteAccount soft-deletes the user account for App Store / Play Store compliance.
@@ -271,5 +302,12 @@ func (s *Service) GetInterestsAll(ctx context.Context) ([]Interest, error) {
 // Hard-delete cascade across Supabase is deferred — see docs/supabase-chat-deferred-features.md
 // "Account deletion cascade across Supabase".
 func (s *Service) DeleteAccount(ctx context.Context, userID uuid.UUID) error {
-	return s.repo.DeleteAccount(ctx, userID, s.outbox)
+	if err := s.repo.DeleteAccount(ctx, userID, s.outbox); err != nil {
+		return err
+	}
+	// Soft-delete mutates the profile (deleted_at, nulled email/phone) so the
+	// cached ProfileResponse is now stale; invalidate it like every other write.
+	// Idempotent re-deletes harmlessly Del an already-absent key.
+	_ = s.cache.Del(ctx, profileKey(userID))
+	return nil
 }

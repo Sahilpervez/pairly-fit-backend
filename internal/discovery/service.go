@@ -4,14 +4,18 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"hash/fnv"
 	"math"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/mmcloughlin/geohash"
 	"github.com/pairly/fit-backend/internal/config"
 	"github.com/pairly/fit-backend/internal/domain"
+	"github.com/pairly/fit-backend/internal/platform/cache"
 	"gorm.io/gorm"
 )
 
@@ -66,6 +70,8 @@ type Service struct {
 	matchRepo MatchNotifier
 	enqueuer  OutboxEnqueuer
 	cfg       *config.Config
+	cache     cache.Cache
+	feedTTL   time.Duration
 }
 
 // NewService creates a new discovery Service.
@@ -75,6 +81,7 @@ func NewService(
 	matchRepo MatchNotifier,
 	enqueuer  OutboxEnqueuer,
 	cfg       *config.Config,
+	c         cache.Cache,
 ) *Service {
 	return &Service{
 		repo:      repo,
@@ -82,11 +89,19 @@ func NewService(
 		matchRepo: matchRepo,
 		enqueuer:  enqueuer,
 		cfg:       cfg,
+		cache:     c,
+		feedTTL:   cfg.Cache.FeedTTL,
 	}
 }
 
 // GetFeed returns discovery cards filtered by location, age, interests, and pagination.
 func (s *Service) GetFeed(ctx context.Context, viewerID uuid.UUID, params FeedParams) ([]DiscoveryCard, error) {
+	key := feedKey(viewerID, params)
+	var cached []DiscoveryCard
+	if found, _ := s.cache.GetJSON(ctx, key, &cached); found {
+		return cached, nil
+	}
+
 	viewer, err := s.userRepo.FindUserByID(ctx, viewerID)
 	if err != nil {
 		if !errors.Is(err, ErrProfileNotFound) {
@@ -120,7 +135,35 @@ func (s *Service) GetFeed(ctx context.Context, viewerID uuid.UUID, params FeedPa
 		return nil, err
 	}
 
+	_ = s.cache.SetJSON(ctx, key, cards, s.feedTTL)
 	return cards, nil
+}
+
+// feedKey builds a stable cache key for a viewerID + FeedParams combination.
+// Interests are sorted before hashing so that order variations produce the same key.
+func feedKey(viewerID uuid.UUID, params FeedParams) string {
+	h := fnv.New32a()
+	fmt.Fprintf(h, "r=%.4f;min=%s;max=%s;c=%s;l=%d;",
+		params.RadiusKm, intPtrKey(params.MinAge), intPtrKey(params.MaxAge), params.Cursor, params.Limit)
+	interests := make([]string, len(params.Interests))
+	copy(interests, params.Interests)
+	sort.Strings(interests)
+	for _, i := range interests {
+		fmt.Fprintf(h, "i=%s;", i)
+	}
+	return fmt.Sprintf("pf:discovery:feed:%s:%x:v1", viewerID.String(), h.Sum32())
+}
+
+// intPtrKey renders a *int for the feed cache key by VALUE, not by pointer
+// address. Using %v on a *int formats the address, which differs across
+// requests with identical filters — making age-filtered feeds never cache-hit
+// (and, in the worst case, collide on a reused address). "nil" marks an unset
+// bound and can never collide with a real integer value.
+func intPtrKey(p *int) string {
+	if p == nil {
+		return "nil"
+	}
+	return strconv.Itoa(*p)
 }
 
 func (s *Service) getBoostedUserIDs(ctx context.Context) ([]uuid.UUID, error) {

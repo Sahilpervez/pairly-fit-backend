@@ -97,6 +97,14 @@ type Config struct {
 		BatchSize    int           // OUTBOX_BATCH_SIZE; default 50
 		MaxAttempts  int           // OUTBOX_MAX_ATTEMPTS; default 10
 	}
+	Cache struct {
+		ValkeyURL      string        // VALKEY_URL; empty => NoopCache
+		OpTimeout      time.Duration // VALKEY_OP_TIMEOUT; default 50ms
+		ProfileTTL     time.Duration // CACHE_TTL_PROFILE; default 5m
+		FeedTTL        time.Duration // CACHE_TTL_FEED; default 45s
+		CatalogTTL     time.Duration // CACHE_TTL_CATALOG; default 10m
+		EntitlementTTL time.Duration // CACHE_TTL_ENTITLEMENT; default 2m
+	}
 }
 
 func Load() (*Config, error) {
@@ -222,6 +230,38 @@ func Load() (*Config, error) {
 	cfg.Outbox.PollInterval = outboxPoll
 	cfg.Outbox.BatchSize = getIntEnv("OUTBOX_BATCH_SIZE", 50)
 	cfg.Outbox.MaxAttempts = getIntEnv("OUTBOX_MAX_ATTEMPTS", 10)
+
+	cfg.Cache.ValkeyURL = getEnv("VALKEY_URL", "") // no required-check; empty => NoopCache
+
+	cacheOpTimeout, err := time.ParseDuration(getEnv("VALKEY_OP_TIMEOUT", "50ms"))
+	if err != nil {
+		return nil, fmt.Errorf("invalid VALKEY_OP_TIMEOUT: %w", err)
+	}
+	cfg.Cache.OpTimeout = cacheOpTimeout
+
+	cacheProfileTTL, err := time.ParseDuration(getEnv("CACHE_TTL_PROFILE", "5m"))
+	if err != nil {
+		return nil, fmt.Errorf("invalid CACHE_TTL_PROFILE: %w", err)
+	}
+	cfg.Cache.ProfileTTL = cacheProfileTTL
+
+	cacheFeedTTL, err := time.ParseDuration(getEnv("CACHE_TTL_FEED", "45s"))
+	if err != nil {
+		return nil, fmt.Errorf("invalid CACHE_TTL_FEED: %w", err)
+	}
+	cfg.Cache.FeedTTL = cacheFeedTTL
+
+	cacheCatalogTTL, err := time.ParseDuration(getEnv("CACHE_TTL_CATALOG", "10m"))
+	if err != nil {
+		return nil, fmt.Errorf("invalid CACHE_TTL_CATALOG: %w", err)
+	}
+	cfg.Cache.CatalogTTL = cacheCatalogTTL
+
+	cacheEntitlementTTL, err := time.ParseDuration(getEnv("CACHE_TTL_ENTITLEMENT", "2m"))
+	if err != nil {
+		return nil, fmt.Errorf("invalid CACHE_TTL_ENTITLEMENT: %w", err)
+	}
+	cfg.Cache.EntitlementTTL = cacheEntitlementTTL
 
 	return cfg, nil
 }

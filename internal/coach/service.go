@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
+	"github.com/pairly/fit-backend/internal/platform/cache"
 )
 
 // UserInfo holds basic user info needed for coach listing.
@@ -25,17 +27,21 @@ type UserRepository interface {
 
 // Service handles coach business logic.
 type Service struct {
-	repo     Repository
-	userRepo UserRepository
-	log      *slog.Logger
+	repo       Repository
+	userRepo   UserRepository
+	log        *slog.Logger
+	cache      cache.Cache
+	catalogTTL time.Duration
 }
 
 // NewService creates a new coach Service.
-func NewService(repo Repository, userRepo UserRepository, log *slog.Logger) *Service {
+func NewService(repo Repository, userRepo UserRepository, log *slog.Logger, c cache.Cache, catalogTTL time.Duration) *Service {
 	return &Service{
-		repo:     repo,
-		userRepo: userRepo,
-		log:      log,
+		repo:       repo,
+		userRepo:   userRepo,
+		log:        log,
+		cache:      c,
+		catalogTTL: catalogTTL,
 	}
 }
 
@@ -118,7 +124,7 @@ func (s *Service) UpdateProfile(ctx context.Context, coachID uuid.UUID, req Upda
 	if err := s.repo.UpsertProfile(ctx, profile); err != nil {
 		return fmt.Errorf("upserting coach profile: %w", err)
 	}
-
+	_ = s.cache.Del(ctx, coachCatalogListKey, coachDetailKey(coachID))
 	return nil
 }
 
@@ -148,7 +154,17 @@ func (s *Service) SetAvailability(ctx context.Context, coachID uuid.UUID, req Se
 }
 
 // ListCoaches returns a list of coaches matching the given filters.
+// Only the unfiltered (empty specialty, sessionMode, and nil maxPrice) result is
+// cached. Filtered requests always bypass the cache to avoid key-space explosion.
 func (s *Service) ListCoaches(ctx context.Context, specialty, sessionMode string, maxPrice *int) ([]CoachListResponse, error) {
+	unfiltered := specialty == "" && sessionMode == "" && maxPrice == nil
+	if unfiltered {
+		var cached []CoachListResponse
+		if found, _ := s.cache.GetJSON(ctx, coachCatalogListKey, &cached); found {
+			return cached, nil
+		}
+	}
+
 	profiles, err := s.repo.ListCoaches(ctx, specialty, sessionMode, maxPrice)
 	if err != nil {
 		return nil, fmt.Errorf("listing coaches: %w", err)
@@ -179,11 +195,22 @@ func (s *Service) ListCoaches(ctx context.Context, specialty, sessionMode string
 		})
 	}
 
+	if unfiltered {
+		_ = s.cache.SetJSON(ctx, coachCatalogListKey, result, s.catalogTTL)
+	}
 	return result, nil
 }
 
 func strPtr(s string) *string {
 	return &s
+}
+
+// coachCatalogListKey is the cache key for the full, unfiltered coach list.
+const coachCatalogListKey = "pf:coach:catalog:list:v1"
+
+// coachDetailKey returns the cache key for a single coach's detail.
+func coachDetailKey(id uuid.UUID) string {
+	return "pf:coach:catalog:" + id.String() + ":v1"
 }
 
 // Compile-time interface check
