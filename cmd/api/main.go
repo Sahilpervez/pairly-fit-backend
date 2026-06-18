@@ -189,7 +189,7 @@ func main() {
 	// discoveryUsers is constructed after subscriptionSvc so IsPremium enrichment is in scope.
 	discoveryUsers := &discoveryUserAdapter{inner: userRepo, sub: subscriptionSvc}
 	discoverySvc := discovery.NewService(
-		&discoveryQuotaAdapter{PGRepository: discoveryRepo, sub: subscriptionSvc},
+		&discoveryQuotaAdapter{PGRepository: discoveryRepo, sub: subscriptionSvc, cfg: cfg},
 		discoveryUsers, matchNotifier, outboxSvc, cfg, cacheClient,
 	)
 	chatadminSvc := chatadmin.NewService(supabaseClient, slogger)
@@ -366,8 +366,9 @@ func (a *discoveryUserAdapter) FindUserByID(ctx context.Context, id uuid.UUID) (
 }
 
 // discoveryQuotaAdapter decorates *discovery.PGRepository: it promotes the 8
-// non-quota methods unchanged and overrides only GetDailyQuota / IncrementSwipes
-// to delegate to *subscription.Service, which now OWNS daily_quotas.
+// non-quota methods unchanged and overrides GetDailyQuota / IncrementSwipes /
+// TryConsumeQuota to delegate to *subscription.Service, which now OWNS
+// daily_quotas.
 //
 // discovery.PGRepository's swipes-derived GetDailyQuota / no-op IncrementSwipes
 // are intentionally bypassed here and are no-longer-reached but retained for
@@ -375,6 +376,7 @@ func (a *discoveryUserAdapter) FindUserByID(ctx context.Context, id uuid.UUID) (
 type discoveryQuotaAdapter struct {
 	*discovery.PGRepository
 	sub *subscription.Service
+	cfg *config.Config
 }
 
 func (a *discoveryQuotaAdapter) GetDailyQuota(
@@ -395,6 +397,23 @@ func (a *discoveryQuotaAdapter) IncrementSwipes(
 	ctx context.Context, userID uuid.UUID, day time.Time, isSuperlike bool,
 ) error {
 	return a.sub.IncrementQuota(ctx, userID, day, isSuperlike)
+}
+
+func (a *discoveryQuotaAdapter) TryConsumeQuota(
+	ctx context.Context, userID uuid.UUID, isSuperlike bool,
+) (bool, *discovery.DailyQuota, error) {
+	allowed, snap, err := a.sub.TryConsumeQuota(ctx, userID, isSuperlike)
+	if err != nil {
+		return false, nil, err
+	}
+	return allowed, &discovery.DailyQuota{
+		Swipes:         snap.SwipesUsed,
+		Superlikes:     snap.SuperlikesUsed,
+		IsPremium:      snap.IsPremium,
+		QuotaDate:      time.Now().UTC().Format("2006-01-02"),
+		FreeSwipes:     a.cfg.FreeSwipesPerDay,
+		FreeSuperlikes: a.cfg.FreeSuperlikesPerDay,
+	}, nil
 }
 
 // matchNotifierAdapter satisfies discovery.MatchNotifier by persisting a

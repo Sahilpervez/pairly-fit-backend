@@ -7,7 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/pairly/fit-backend/internal/platform/cache"
 )
 
 // FakeCache is an in-memory implementation of cache.Cache backed by a
@@ -22,13 +25,21 @@ type FakeCache struct {
 	Sets int
 	// Dels records every key passed to Del.
 	Dels []string
+
+	// TryCalls counts TryConsume invocations (for spy assertions).
+	TryCalls int
+
+	// counters maps QuotaKeys.Swipes / .Superlikes string → *int64.
+	counters   map[string]*int64
+	countersMu sync.Mutex
 }
 
 // NewFakeCache returns an initialised *FakeCache.
 func NewFakeCache() *FakeCache {
 	return &FakeCache{
-		store: map[string][]byte{},
-		Dels:  []string{},
+		store:    map[string][]byte{},
+		Dels:     []string{},
+		counters: map[string]*int64{},
 	}
 }
 
@@ -72,17 +83,82 @@ func (f *FakeCache) Del(_ context.Context, keys ...string) error {
 	return nil
 }
 
-// Incr is a stub that returns (0, nil).
-func (f *FakeCache) Incr(_ context.Context, _ string, _ time.Duration) (int64, error) {
-	return 0, nil
+// TryConsume performs an in-memory atomic check-and-increment that mirrors
+// the Valkey Lua script semantics. Every swipe increments the swipes counter;
+// a superlike increments both. Returns ok=true always (fake is never "down").
+func (f *FakeCache) TryConsume(_ context.Context, keys cache.QuotaKeys, limits cache.QuotaLimits, isSuperlike bool, _ time.Time) (cache.CounterResult, bool, error) {
+	f.mu.Lock()
+	f.TryCalls++
+	f.mu.Unlock()
+
+	f.countersMu.Lock()
+	defer f.countersMu.Unlock()
+
+	if _, ok := f.counters[keys.Swipes]; !ok {
+		var z int64
+		f.counters[keys.Swipes] = &z
+	}
+	if _, ok := f.counters[keys.Superlikes]; !ok {
+		var z int64
+		f.counters[keys.Superlikes] = &z
+	}
+
+	sw := atomic.LoadInt64(f.counters[keys.Swipes])
+	sl := atomic.LoadInt64(f.counters[keys.Superlikes])
+
+	if sw >= int64(limits.Swipes) {
+		return cache.CounterResult{Allowed: false, SwipesUsed: int(sw), SuperlikesUsed: int(sl)}, true, nil
+	}
+	if isSuperlike && sl >= int64(limits.Superlikes) {
+		return cache.CounterResult{Allowed: false, SwipesUsed: int(sw), SuperlikesUsed: int(sl)}, true, nil
+	}
+
+	atomic.AddInt64(f.counters[keys.Swipes], 1)
+	sw++
+	if isSuperlike {
+		atomic.AddInt64(f.counters[keys.Superlikes], 1)
+		sl++
+	}
+	return cache.CounterResult{Allowed: true, SwipesUsed: int(sw), SuperlikesUsed: int(sl)}, true, nil
+}
+
+// GetCounters returns the current counter values from the in-memory map.
+// Returns ok=true always. Absent keys are reported as 0.
+func (f *FakeCache) GetCounters(_ context.Context, keys cache.QuotaKeys) (int, int, bool, error) {
+	f.countersMu.Lock()
+	defer f.countersMu.Unlock()
+	var sw, sl int64
+	if p, ok := f.counters[keys.Swipes]; ok {
+		sw = atomic.LoadInt64(p)
+	}
+	if p, ok := f.counters[keys.Superlikes]; ok {
+		sl = atomic.LoadInt64(p)
+	}
+	return int(sw), int(sl), true, nil
+}
+
+// SeedCounters NX-seeds: only stores a key if it is not already present,
+// mirroring the SET…NX semantics of the real implementation.
+func (f *FakeCache) SeedCounters(_ context.Context, keys cache.QuotaKeys, swipes, superlikes int, _ time.Time) error {
+	f.countersMu.Lock()
+	defer f.countersMu.Unlock()
+	if _, ok := f.counters[keys.Swipes]; !ok {
+		v := int64(swipes)
+		f.counters[keys.Swipes] = &v
+	}
+	if _, ok := f.counters[keys.Superlikes]; !ok {
+		v := int64(superlikes)
+		f.counters[keys.Superlikes] = &v
+	}
+	return nil
 }
 
 // ---- ErrCache -----------------------------------------------------------
 
 // ErrCache is an always-failing cache implementation that still honours the
 // fail-open contract: GetJSON returns (false, nil), SetJSON and Del return
-// nil. Use it in tests to prove that a cache error never propagates to the
-// caller.
+// nil. The counter methods return ok=false to signal cache-down to callers.
+// Use it in tests to prove that a cache error never propagates to the caller.
 type ErrCache struct{}
 
 func (e *ErrCache) GetJSON(_ context.Context, _ string, _ any) (bool, error) {
@@ -97,6 +173,14 @@ func (e *ErrCache) Del(_ context.Context, _ ...string) error {
 	return nil
 }
 
-func (e *ErrCache) Incr(_ context.Context, _ string, _ time.Duration) (int64, error) {
-	return 0, nil
+func (e *ErrCache) TryConsume(_ context.Context, _ cache.QuotaKeys, _ cache.QuotaLimits, _ bool, _ time.Time) (cache.CounterResult, bool, error) {
+	return cache.CounterResult{}, false, nil // ok=false = fail-open signal
+}
+
+func (e *ErrCache) GetCounters(_ context.Context, _ cache.QuotaKeys) (int, int, bool, error) {
+	return 0, 0, false, nil
+}
+
+func (e *ErrCache) SeedCounters(_ context.Context, _ cache.QuotaKeys, _, _ int, _ time.Time) error {
+	return nil
 }

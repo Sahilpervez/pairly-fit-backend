@@ -22,6 +22,7 @@ type fakeDiscoveryRepo struct {
 	hasSwiped               func(ctx context.Context, swiperID, targetID uuid.UUID) (bool, error)
 	getDailyQuota           func(ctx context.Context, userID uuid.UUID, day time.Time) (*DailyQuota, error)
 	incrementSwipes         func(ctx context.Context, userID uuid.UUID, day time.Time, isSuperlike bool) error
+	tryConsumeQuota         func(ctx context.Context, userID uuid.UUID, isSuperlike bool) (bool, *DailyQuota, error)
 	recordSwipe             func(ctx context.Context, swipe *Swipe) error
 	findReverseSwipe        func(ctx context.Context, swiperID, targetID uuid.UUID, actions []string) (*Swipe, error)
 	findMatch               func(ctx context.Context, userAID, userBID uuid.UUID) (*Match, error)
@@ -52,6 +53,13 @@ func (r *fakeDiscoveryRepo) IncrementSwipes(ctx context.Context, userID uuid.UUI
 		return r.incrementSwipes(ctx, userID, day, isSuperlike)
 	}
 	return nil
+}
+
+func (r *fakeDiscoveryRepo) TryConsumeQuota(ctx context.Context, userID uuid.UUID, isSuperlike bool) (bool, *DailyQuota, error) {
+	if r.tryConsumeQuota != nil {
+		return r.tryConsumeQuota(ctx, userID, isSuperlike)
+	}
+	return true, &DailyQuota{IsPremium: true}, nil // default: allowed, premium
 }
 
 func (r *fakeDiscoveryRepo) RecordSwipe(ctx context.Context, swipe *Swipe) error {
@@ -323,4 +331,26 @@ func TestSwipe_MatchRepoError_Propagates(t *testing.T) {
 	// The enqueuer was not called independently — the error came from inside
 	// the repo's transaction closure.
 	assert.Empty(t, enqueuer.calls, "Enqueue must not be called when repo fails")
+}
+
+// TestSwipe_QuotaExceeded verifies that when TryConsumeQuota returns
+// (false, ..., nil), Swipe returns ErrQuotaExceeded.
+func TestSwipe_QuotaExceeded(t *testing.T) {
+	swiperID := uuid.New()
+	targetID := uuid.New()
+
+	repo := &fakeDiscoveryRepo{
+		tryConsumeQuota: func(_ context.Context, _ uuid.UUID, _ bool) (bool, *DailyQuota, error) {
+			return false, &DailyQuota{}, nil
+		},
+	}
+
+	svc := NewService(repo, &fakeUserRepository{}, nil, nil, minimalConfig(), cachetest.NewFakeCache())
+	_, err := svc.Swipe(context.Background(), swiperID, SwipeRequest{
+		TargetID: targetID,
+		Action:   "like",
+	})
+
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrQuotaExceeded)
 }

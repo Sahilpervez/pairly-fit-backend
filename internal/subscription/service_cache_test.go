@@ -18,10 +18,15 @@ import (
 
 // countingSubRepo counts GetNewestByUser calls and controls return values.
 type countingSubRepo struct {
-	getNewestCalls  int
-	upsertCalled    bool
-	getNewestResult *Subscription
-	getNewestErr    error
+	getNewestCalls     int
+	upsertCalled       bool
+	getNewestResult    *Subscription
+	getNewestErr       error
+	getQuotaCalls      int
+	incrementQuotaCalls int
+	getQuotaResult     *DailyQuota
+	getQuotaErr        error
+	incrementQuotaErr  error
 }
 
 func (r *countingSubRepo) GetNewestByUser(_ context.Context, _ uuid.UUID) (*Subscription, error) {
@@ -46,11 +51,19 @@ func (r *countingSubRepo) UpsertFromWebhook(_ context.Context, userID uuid.UUID,
 }
 
 func (r *countingSubRepo) GetQuota(_ context.Context, _ uuid.UUID, _ time.Time) (*DailyQuota, error) {
+	r.getQuotaCalls++
+	if r.getQuotaErr != nil {
+		return nil, r.getQuotaErr
+	}
+	if r.getQuotaResult != nil {
+		return r.getQuotaResult, nil
+	}
 	return &DailyQuota{}, nil
 }
 
 func (r *countingSubRepo) IncrementQuota(_ context.Context, _ uuid.UUID, _ time.Time, _ bool) error {
-	return nil
+	r.incrementQuotaCalls++
+	return r.incrementQuotaErr
 }
 
 // minimalSubConfig returns a config with a non-zero entitlement TTL and an
@@ -59,6 +72,8 @@ func minimalSubConfig(secret string) *config.Config {
 	cfg := &config.Config{}
 	cfg.FaceScan.HMACSecret = secret
 	cfg.Cache.EntitlementTTL = 2 * time.Minute
+	cfg.FreeSwipesPerDay = 10
+	cfg.FreeSuperlikesPerDay = 3
 	return cfg
 }
 

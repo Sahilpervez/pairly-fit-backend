@@ -318,23 +318,13 @@ func (s *Service) Swipe(ctx context.Context, swiperID uuid.UUID, req SwipeReques
 		return nil, ErrAlreadySwiped
 	}
 
-	quota, err := s.repo.GetDailyQuota(ctx, swiperID, time.Now())
+	isSuperlike := req.Action == "superlike"
+	allowed, _, err := s.repo.TryConsumeQuota(ctx, swiperID, isSuperlike)
 	if err != nil {
 		return nil, err
 	}
-
-	isSuperlike := req.Action == "superlike"
-	freeSwipes := s.cfg.FreeSwipesPerDay
-	freeSuperlikes := s.cfg.FreeSuperlikesPerDay
-	if quota.IsPremium {
-		// Premium users have unlimited swipes; skip quota check.
-	} else {
-		if isSuperlike && quota.Superlikes >= freeSuperlikes {
-			return nil, ErrQuotaExceeded
-		}
-		if !isSuperlike && quota.Swipes >= freeSwipes {
-			return nil, ErrQuotaExceeded
-		}
+	if !allowed {
+		return nil, ErrQuotaExceeded
 	}
 
 	swipe := &Swipe{
@@ -344,10 +334,6 @@ func (s *Service) Swipe(ctx context.Context, swiperID uuid.UUID, req SwipeReques
 		Action:   req.Action,
 	}
 	if err := s.repo.RecordSwipe(ctx, swipe); err != nil {
-		return nil, err
-	}
-
-	if err := s.repo.IncrementSwipes(ctx, swiperID, time.Now(), isSuperlike); err != nil {
 		return nil, err
 	}
 

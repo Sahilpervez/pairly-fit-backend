@@ -153,30 +153,117 @@ func (s *Service) HandleWebhook(ctx context.Context, req WebhookRequest) (Webhoo
 	return WebhookResponse{Tier: sub.Tier, Status: sub.Status}, nil
 }
 
-// QuotaSnapshot returns the current quota state for a user on the given day,
-// including the live IsPremium flag. Errors are propagated (the swipe path must
-// not silently bypass quota on a DB error — safe-fail over silent bypass).
+// QuotaSnapshot returns the current quota state for a user on the given day.
+// For free users it is Valkey-first: if GetCounters returns ok, the snapshot
+// is built from Valkey values. Premium or cache-down falls back to PG GetQuota.
 func (s *Service) QuotaSnapshot(ctx context.Context, userID uuid.UUID, day time.Time) (QuotaSnapshot, error) {
-	dq, err := s.repo.GetQuota(ctx, userID, day)
-	if err != nil {
-		return QuotaSnapshot{}, err
-	}
-
 	t, err := s.effectiveTier(ctx, userID)
 	if err != nil {
 		return QuotaSnapshot{}, err
 	}
+	isPremium := t != domain.TierFree
 
+	if !isPremium {
+		keys := quotaKeys(userID, day)
+		sw, sl, ok, _ := s.cache.GetCounters(ctx, keys)
+		if ok {
+			return QuotaSnapshot{
+				SwipesUsed:     sw,
+				SuperlikesUsed: sl,
+				IsPremium:      false,
+			}, nil
+		}
+	}
+
+	// PG fallback: premium always lands here; free lands here only when cache is down.
+	dq, err := s.repo.GetQuota(ctx, userID, day)
+	if err != nil {
+		return QuotaSnapshot{}, err
+	}
 	return QuotaSnapshot{
 		SwipesUsed:     dq.SwipesUsed,
 		SuperlikesUsed: dq.SuperlikesUsed,
-		IsPremium:      t != domain.TierFree,
+		IsPremium:      isPremium,
 	}, nil
 }
 
 // IncrementQuota delegates to the repository.
 func (s *Service) IncrementQuota(ctx context.Context, userID uuid.UUID, day time.Time, isSuperlike bool) error {
 	return s.repo.IncrementQuota(ctx, userID, day, isSuperlike)
+}
+
+// TryConsumeQuota is the atomic swipe-gate for the discovery path.
+// Premium users: bypass counters, always allowed.
+// Free users: Valkey-first atomic check-and-increment; synchronous PG write-through on success.
+// Cache down (ok=false): falls back to legacy PG gate (QuotaSnapshot check + IncrementQuota).
+// Never returns 5xx from a cache fault — fail-open.
+func (s *Service) TryConsumeQuota(
+	ctx context.Context,
+	userID uuid.UUID,
+	isSuperlike bool,
+) (allowed bool, snap QuotaSnapshot, err error) {
+	now := time.Now()
+	day := utcDay(now)
+
+	t, err := s.effectiveTier(ctx, userID)
+	if err != nil {
+		return false, QuotaSnapshot{}, err
+	}
+
+	if t != domain.TierFree {
+		// Premium: unlimited, no counter.
+		return true, QuotaSnapshot{IsPremium: true}, nil
+	}
+
+	// Free user: try Valkey-first atomic gate.
+	keys := quotaKeys(userID, day)
+	expireAt := nextUTCMidnight(now)
+	limits := cache.QuotaLimits{
+		Swipes:     s.cfg.FreeSwipesPerDay,
+		Superlikes: s.cfg.FreeSuperlikesPerDay,
+	}
+
+	// Phase 3: cold-key seeding can be gated behind a GetCounters EXISTS check
+	// to avoid the warm-path PG read. For now, seed unconditionally (simpler, correct).
+	dq, pgErr := s.repo.GetQuota(ctx, userID, day)
+	if pgErr == nil {
+		_ = s.cache.SeedCounters(ctx, keys, dq.SwipesUsed, dq.SuperlikesUsed, expireAt)
+	}
+
+	res, ok, _ := s.cache.TryConsume(ctx, keys, limits, isSuperlike, expireAt)
+	if ok {
+		if res.Allowed {
+			// Synchronous PG write-through for durability and fail-open fallback accuracy.
+			if wtErr := s.repo.IncrementQuota(ctx, userID, day, isSuperlike); wtErr != nil {
+				s.log.WarnContext(ctx, "quota write-through failed (Valkey already incremented)",
+					slog.String("user_id", userID.String()), slog.Any("err", wtErr))
+				// Do NOT roll back Valkey increment — see design §5.
+			}
+		}
+		return res.Allowed, QuotaSnapshot{
+			SwipesUsed:     res.SwipesUsed,
+			SuperlikesUsed: res.SuperlikesUsed,
+			IsPremium:      false,
+		}, nil
+	}
+
+	// Valkey down / Noop: fall back to pure-PG gate (legacy behavior).
+	snap2, err2 := s.QuotaSnapshot(ctx, userID, day)
+	if err2 != nil {
+		return false, QuotaSnapshot{}, err2
+	}
+	if isSuperlike && snap2.SuperlikesUsed >= s.cfg.FreeSuperlikesPerDay {
+		return false, snap2, nil
+	}
+	if !isSuperlike && snap2.SwipesUsed >= s.cfg.FreeSwipesPerDay {
+		return false, snap2, nil
+	}
+	if err3 := s.repo.IncrementQuota(ctx, userID, day, isSuperlike); err3 != nil {
+		return false, QuotaSnapshot{}, err3
+	}
+	// Re-read for accurate post-increment snapshot on the fallback path.
+	snap3, _ := s.QuotaSnapshot(ctx, userID, day)
+	return true, snap3, nil
 }
 
 // QuotaToday builds the full QuotaTodayResponse from a single QuotaSnapshot call.

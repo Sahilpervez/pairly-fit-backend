@@ -10,10 +10,51 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"github.com/valkey-io/valkey-go"
 )
+
+// CounterResult is returned by TryConsume.
+type CounterResult struct {
+	Allowed        bool
+	SwipesUsed     int
+	SuperlikesUsed int
+}
+
+// QuotaKeys holds the two Valkey counter key strings for one user+day.
+type QuotaKeys struct {
+	Swipes     string
+	Superlikes string
+}
+
+// QuotaLimits holds the per-day free-tier limits.
+type QuotaLimits struct {
+	Swipes     int
+	Superlikes int
+}
+
+// quotaScript is the atomic check-and-increment Lua script.
+// KEYS[1]=swipes key, KEYS[2]=superlikes key
+// ARGV[1]=swipeLimit, ARGV[2]=superlikeLimit, ARGV[3]=isSuperlike (0|1),
+// ARGV[4]=expireAtUnixSeconds
+// Returns {allowed(0|1), swipesUsed, superlikesUsed}.
+const quotaScript = `
+local s  = tonumber(redis.call('GET', KEYS[1]) or '0')
+local sl = tonumber(redis.call('GET', KEYS[2]) or '0')
+local isSL = ARGV[3] == '1'
+if s >= tonumber(ARGV[1]) then return {0, s, sl} end
+if isSL and sl >= tonumber(ARGV[2]) then return {0, s, sl} end
+local ns = redis.call('INCR', KEYS[1])
+if ns == 1 then redis.call('EXPIREAT', KEYS[1], ARGV[4]) end
+local nsl = sl
+if isSL then
+  nsl = redis.call('INCR', KEYS[2])
+  if nsl == 1 then redis.call('EXPIREAT', KEYS[2], ARGV[4]) end
+end
+return {1, ns, nsl}
+`
 
 // Cache is the minimal interface used throughout the service layer.
 // All implementations must be fail-open: cache errors must never propagate
@@ -32,9 +73,18 @@ type Cache interface {
 	// Returns nil — swallows errors fail-open.
 	Del(ctx context.Context, keys ...string) error
 
-	// Incr atomically increments key and sets its TTL on first creation.
-	// Phase-2 stub: currently returns (0, nil). Phase 2 replaces this.
-	Incr(ctx context.Context, key string, ttl time.Duration) (int64, error)
+	// TryConsume atomically checks and increments the per-day quota counters.
+	// ok==false means the cache did not answer; caller must fall back to Postgres.
+	TryConsume(ctx context.Context, keys QuotaKeys, limits QuotaLimits, isSuperlike bool, expireAt time.Time) (res CounterResult, ok bool, err error)
+
+	// GetCounters reads current counter values for the read path.
+	// ok==false means the cache did not answer; caller falls back to Postgres.
+	// A nil/absent key is ok==true with value 0 (cold key is legitimately zero).
+	GetCounters(ctx context.Context, keys QuotaKeys) (swipes, superlikes int, ok bool, err error)
+
+	// SeedCounters best-effort SET…NX…EX seeds cold keys from Postgres counts.
+	// Returns no fail-open signal; errors are logged internally.
+	SeedCounters(ctx context.Context, keys QuotaKeys, swipes, superlikes int, expireAt time.Time) error
 }
 
 // Compile-time interface checks.
@@ -144,9 +194,141 @@ func (c *valkeyCache) Del(ctx context.Context, keys ...string) error {
 	return nil
 }
 
-// Incr is a Phase-2 stub. Returns (0, nil) unconditionally.
-func (c *valkeyCache) Incr(_ context.Context, _ string, _ time.Duration) (int64, error) {
-	return 0, nil
+func (c *valkeyCache) TryConsume(
+	ctx context.Context,
+	keys QuotaKeys,
+	limits QuotaLimits,
+	isSuperlike bool,
+	expireAt time.Time,
+) (CounterResult, bool, error) {
+	opCtx, cancel := c.opCtx(ctx)
+	defer cancel()
+
+	isSLArg := "0"
+	if isSuperlike {
+		isSLArg = "1"
+	}
+	expireArg := strconv.FormatInt(expireAt.Unix(), 10)
+
+	cmd := c.client.B().Eval().
+		Script(quotaScript).
+		Numkeys(2).
+		Key(keys.Swipes, keys.Superlikes).
+		Arg(
+			strconv.Itoa(limits.Swipes),
+			strconv.Itoa(limits.Superlikes),
+			isSLArg,
+			expireArg,
+		).
+		Build()
+
+	result := c.client.Do(opCtx, cmd)
+	if err := result.Error(); err != nil {
+		c.log.WarnContext(ctx, "cache quota TryConsume failed",
+			slog.String("swipes_key", keys.Swipes), slog.Any("err", err))
+		return CounterResult{}, false, err
+	}
+
+	vals, err := result.AsIntSlice()
+	if err != nil {
+		c.log.WarnContext(ctx, "cache quota TryConsume decode failed",
+			slog.String("swipes_key", keys.Swipes), slog.Any("err", err))
+		return CounterResult{}, false, err
+	}
+	if len(vals) != 3 {
+		c.log.WarnContext(ctx, "cache quota TryConsume unexpected array length",
+			slog.String("swipes_key", keys.Swipes), slog.Int("len", len(vals)))
+		return CounterResult{}, false, fmt.Errorf("cache: unexpected TryConsume result length %d", len(vals))
+	}
+
+	return CounterResult{
+		Allowed:        vals[0] == 1,
+		SwipesUsed:     int(vals[1]),
+		SuperlikesUsed: int(vals[2]),
+	}, true, nil
+}
+
+func (c *valkeyCache) GetCounters(
+	ctx context.Context,
+	keys QuotaKeys,
+) (swipes, superlikes int, ok bool, err error) {
+	opCtx, cancel := c.opCtx(ctx)
+	defer cancel()
+
+	swResult := c.client.Do(opCtx, c.client.B().Get().Key(keys.Swipes).Build())
+	if e := swResult.Error(); e != nil {
+		if valkey.IsValkeyNil(e) {
+			// Key absent = cold = legitimately 0; still ok=true.
+			swipes = 0
+		} else {
+			c.log.WarnContext(ctx, "cache GetCounters swipes failed",
+				slog.String("key", keys.Swipes), slog.Any("err", e))
+			return 0, 0, false, e
+		}
+	} else {
+		n, decErr := swResult.AsInt64()
+		if decErr != nil {
+			c.log.WarnContext(ctx, "cache GetCounters swipes decode failed",
+				slog.String("key", keys.Swipes), slog.Any("err", decErr))
+			return 0, 0, false, decErr
+		}
+		swipes = int(n)
+	}
+
+	slResult := c.client.Do(opCtx, c.client.B().Get().Key(keys.Superlikes).Build())
+	if e := slResult.Error(); e != nil {
+		if valkey.IsValkeyNil(e) {
+			superlikes = 0
+		} else {
+			c.log.WarnContext(ctx, "cache GetCounters superlikes failed",
+				slog.String("key", keys.Superlikes), slog.Any("err", e))
+			return 0, 0, false, e
+		}
+	} else {
+		n, decErr := slResult.AsInt64()
+		if decErr != nil {
+			c.log.WarnContext(ctx, "cache GetCounters superlikes decode failed",
+				slog.String("key", keys.Superlikes), slog.Any("err", decErr))
+			return 0, 0, false, decErr
+		}
+		superlikes = int(n)
+	}
+
+	return swipes, superlikes, true, nil
+}
+
+func (c *valkeyCache) SeedCounters(
+	ctx context.Context,
+	keys QuotaKeys,
+	swipes, superlikes int,
+	expireAt time.Time,
+) error {
+	ttl := time.Until(expireAt)
+	if ttl <= 0 {
+		// Expiry already passed; do not seed a key that would be immediately stale.
+		return nil
+	}
+
+	opCtx, cancel := c.opCtx(ctx)
+	defer cancel()
+
+	swCmd := c.client.B().Set().Key(keys.Swipes).
+		Value(strconv.Itoa(swipes)).
+		Nx().Ex(ttl).Build()
+	if err := c.client.Do(opCtx, swCmd).Error(); err != nil && !valkey.IsValkeyNil(err) {
+		c.log.WarnContext(ctx, "cache SeedCounters swipes failed",
+			slog.String("key", keys.Swipes), slog.Any("err", err))
+	}
+
+	slCmd := c.client.B().Set().Key(keys.Superlikes).
+		Value(strconv.Itoa(superlikes)).
+		Nx().Ex(ttl).Build()
+	if err := c.client.Do(opCtx, slCmd).Error(); err != nil && !valkey.IsValkeyNil(err) {
+		c.log.WarnContext(ctx, "cache SeedCounters superlikes failed",
+			slog.String("key", keys.Superlikes), slog.Any("err", err))
+	}
+
+	return nil
 }
 
 // ---- NoopCache ----------------------------------------------------------
@@ -167,6 +349,14 @@ func (n *NoopCache) Del(_ context.Context, _ ...string) error {
 	return nil
 }
 
-func (n *NoopCache) Incr(_ context.Context, _ string, _ time.Duration) (int64, error) {
-	return 0, nil
+func (n *NoopCache) TryConsume(_ context.Context, _ QuotaKeys, _ QuotaLimits, _ bool, _ time.Time) (CounterResult, bool, error) {
+	return CounterResult{}, false, nil
+}
+
+func (n *NoopCache) GetCounters(_ context.Context, _ QuotaKeys) (int, int, bool, error) {
+	return 0, 0, false, nil
+}
+
+func (n *NoopCache) SeedCounters(_ context.Context, _ QuotaKeys, _, _ int, _ time.Time) error {
+	return nil
 }

@@ -34,6 +34,10 @@ type DiscoveryRepository interface {
 		userAID  uuid.UUID,
 		userBID  uuid.UUID,
 	) error
+	// TryConsumeQuota atomically checks and consumes quota for the swipe path.
+	// In the PGRepository stub, this returns (true, &DailyQuota{IsPremium: true}, nil).
+	// Production behavior is provided by discoveryQuotaAdapter in cmd/api/main.go.
+	TryConsumeQuota(ctx context.Context, userID uuid.UUID, isSuperlike bool) (allowed bool, quota *DailyQuota, err error)
 	GetBoost(ctx context.Context, userID uuid.UUID) (*Boost, error)
 	CreateBoost(ctx context.Context, boost *Boost) error
 	ListCandidates(ctx context.Context, viewerID uuid.UUID, q CandidateQuery) ([]CandidateRow, error)
@@ -148,6 +152,12 @@ func (r *PGRepository) IncrementSwipes(ctx context.Context, userID uuid.UUID, da
 	_ = day
 	_ = isSuperlike
 	return nil
+}
+
+// TryConsumeQuota is a stub on PGRepository. Production always uses discoveryQuotaAdapter.
+// Return premium=true so any test that hits this path is always allowed.
+func (r *PGRepository) TryConsumeQuota(_ context.Context, _ uuid.UUID, _ bool) (bool, *DailyQuota, error) {
+	return true, &DailyQuota{IsPremium: true}, nil
 }
 
 func (r *PGRepository) FindMatch(ctx context.Context, userAID, userBID uuid.UUID) (*Match, error) {
