@@ -32,14 +32,26 @@ type FakeCache struct {
 	// counters maps QuotaKeys.Swipes / .Superlikes string → *int64.
 	counters   map[string]*int64
 	countersMu sync.Mutex
+
+	// rlCounters maps a rate-limit key → current count (for RateLimitAllow).
+	rlCounters map[string]int
+	rlLimits   map[string]int
+	rlMu       sync.Mutex
+
+	// seenKeys tracks keys passed to SeenOnce (for cross-instance dedup tests).
+	seenKeys map[string]struct{}
+	seenMu   sync.Mutex
 }
 
 // NewFakeCache returns an initialised *FakeCache.
 func NewFakeCache() *FakeCache {
 	return &FakeCache{
-		store:    map[string][]byte{},
-		Dels:     []string{},
-		counters: map[string]*int64{},
+		store:      map[string][]byte{},
+		Dels:       []string{},
+		counters:   map[string]*int64{},
+		rlCounters: map[string]int{},
+		rlLimits:   map[string]int{},
+		seenKeys:   map[string]struct{}{},
 	}
 }
 
@@ -175,6 +187,44 @@ func (f *FakeCache) SetCounter(key string, value int64) {
 	f.counters[key] = &v
 }
 
+// RLCounters returns a snapshot of the rate-limit counters map.
+// Intended for test assertions only.
+func (f *FakeCache) RLCounters() map[string]int {
+	f.rlMu.Lock()
+	defer f.rlMu.Unlock()
+	snap := make(map[string]int, len(f.rlCounters))
+	for k, v := range f.rlCounters {
+		snap[k] = v
+	}
+	return snap
+}
+
+// RateLimitAllow performs an in-memory fixed-window rate-limit check.
+// Returns ok=true always (fake is never "down").
+// The window param is ignored (no TTL in the fake).
+func (f *FakeCache) RateLimitAllow(_ context.Context, key string, limit int, _ time.Duration) (bool, bool, error) {
+	f.rlMu.Lock()
+	defer f.rlMu.Unlock()
+	f.rlCounters[key]++
+	f.rlLimits[key] = limit
+	if f.rlCounters[key] > limit {
+		return false, true, nil
+	}
+	return true, true, nil
+}
+
+// SeenOnce atomically records key as first-seen in the in-memory set.
+// Returns ok=true always. TTL param is ignored.
+func (f *FakeCache) SeenOnce(_ context.Context, key string, _ time.Duration) (bool, bool, error) {
+	f.seenMu.Lock()
+	defer f.seenMu.Unlock()
+	if _, exists := f.seenKeys[key]; exists {
+		return false, true, nil
+	}
+	f.seenKeys[key] = struct{}{}
+	return true, true, nil
+}
+
 // ---- ErrCache -----------------------------------------------------------
 
 // ErrCache is an always-failing cache implementation that still honours the
@@ -209,4 +259,12 @@ func (e *ErrCache) SeedCounters(_ context.Context, _ cache.QuotaKeys, _, _ int, 
 
 func (e *ErrCache) CountersExist(_ context.Context, _ cache.QuotaKeys) (bool, bool, error) {
 	return false, false, nil // ok=false = Valkey-down signal; routes to PG-gate fallback
+}
+
+func (e *ErrCache) RateLimitAllow(_ context.Context, _ string, _ int, _ time.Duration) (bool, bool, error) {
+	return false, false, nil // ok=false = Valkey-down signal; caller falls to in-memory limiter
+}
+
+func (e *ErrCache) SeenOnce(_ context.Context, _ string, _ time.Duration) (bool, bool, error) {
+	return false, false, nil // ok=false = Valkey-down signal; caller falls to in-memory MessageIDCache
 }

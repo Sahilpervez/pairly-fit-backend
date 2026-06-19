@@ -12,6 +12,7 @@ import (
 	"github.com/pairly/fit-backend/internal/config"
 	"github.com/pairly/fit-backend/internal/domain"
 	"github.com/pairly/fit-backend/internal/email"
+	"github.com/pairly/fit-backend/internal/platform/cache"
 	"github.com/pairly/fit-backend/internal/platform/httpx"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
@@ -52,6 +53,7 @@ type Service struct {
 	fbVerif     FirebaseVerifier
 	outbox      OutboxEnqueuer // nil-safe; when nil, enqueue is skipped
 	db          *gorm.DB       // needed to pass tx to Enqueue inside issueTokens
+	cache       cache.Cache    // nil-safe; when nil, per-email rate limit is skipped
 }
 
 // NewService creates a new auth Service.
@@ -65,6 +67,7 @@ func NewService(
 	fbVerif FirebaseVerifier,
 	outbox OutboxEnqueuer, // pass *outbox.Service from cmd/api/main.go
 	db *gorm.DB,           // used for outbox enqueue transaction
+	cache cache.Cache,     // used for per-email OTP rate limiting; nil = skip
 ) *Service {
 	return &Service{
 		repo:        repo,
@@ -76,6 +79,7 @@ func NewService(
 		fbVerif:     fbVerif,
 		outbox:      outbox,
 		db:          db,
+		cache:       cache,
 	}
 }
 
@@ -487,6 +491,12 @@ func (s *Service) MintSupabaseToken(ctx context.Context, userID uuid.UUID) (toke
 func sha256Hash(s string) string {
 	h := sha256.Sum256([]byte(s))
 	return fmt.Sprintf("%x", h)
+}
+
+// sha256Prefix returns the first 16 hex chars (8 bytes) of sha256(s).
+// Used for email key hashing in rate-limit keys — never stores raw emails in Valkey.
+func sha256Prefix(s string) string {
+	return sha256Hash(s)[:16]
 }
 
 func stringPtr(s string) *string {

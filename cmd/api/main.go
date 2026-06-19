@@ -167,7 +167,7 @@ func main() {
 	adminRepo := admin.NewPGRepository(database)
 
 	idCache := notification.NewMessageIDCache(2048)
-	notifSvc := notification.NewService(notificationRepo, pusher, supabaseClient, idCache, slogger)
+	notifSvc := notification.NewService(notificationRepo, pusher, supabaseClient, idCache, cacheClient, cfg, slogger)
 
 	// Cross-domain adapters
 	matchNotifier := &matchNotifierAdapter{notif: notifSvc, log: slogger}
@@ -181,7 +181,7 @@ func main() {
 	matchSvc := match.NewService(matchRepo, outboxSvc, database)
 	coachSvc := coach.NewService(coachRepo, coachUsers, slogger, cacheClient, cfg.Cache.CatalogTTL)
 	moderationSvc := moderation.NewService(moderationRepo)
-	authSvc := auth.NewService(authRepo, jwt, supabaseJWT, cfg, faceVerif, emailer, fbVerif, outboxSvc, database)
+	authSvc := auth.NewService(authRepo, jwt, supabaseJWT, cfg, faceVerif, emailer, fbVerif, outboxSvc, database, cacheClient)
 	userSvc := user.NewService(userRepo, blob, cfg, outboxSvc, cacheClient)
 	eventSvc := event.NewService(eventRepo, cfg.QR.HMACSecret)
 	qrSvc := qr.NewService(qrRepo, cfg.QR.HMACSecret)
@@ -222,8 +222,9 @@ func main() {
 		Supabase: supabaseClient,
 	})
 
+	authRL := middleware.AuthRateLimit(cacheClient, cfg.RateLimit.IPLimit, cfg.RateLimit.IPWindow)
 	srv.RegisterV1Routes(func(rg *gin.RouterGroup) {
-		wireRoutes(rg, jwt, authH, userH, discoveryH, matchH, eventH, qrH, upgradeH, coachH, moderationH, notificationH, chatadminH, subscriptionH, bookingH, nutritionistH, adminH)
+		wireRoutes(rg, jwt, authRL, authH, userH, discoveryH, matchH, eventH, qrH, upgradeH, coachH, moderationH, notificationH, chatadminH, subscriptionH, bookingH, nutritionistH, adminH)
 	})
 
 	srv.RegisterPublicWellKnown(func(rg *gin.RouterGroup) {
@@ -257,6 +258,7 @@ func main() {
 func wireRoutes(
 	rg *gin.RouterGroup,
 	jwt *auth.JWTService,
+	authRL gin.HandlerFunc,
 	authH *auth.Handler,
 	userH *user.Handler,
 	discoveryH *discovery.Handler,
@@ -274,7 +276,7 @@ func wireRoutes(
 	adminH *admin.Handler,
 ) {
 	// Public auth surface — rate-limited, no JWT.
-	authPublic := rg.Group("", middleware.AuthRateLimit())
+	authPublic := rg.Group("", authRL)
 	authH.RegisterPublic(authPublic)
 
 	// Payment webhook — public, no JWT, and deliberately NOT rate-limited:

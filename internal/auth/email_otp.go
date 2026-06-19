@@ -34,6 +34,20 @@ func generateOTPCode(n int) (string, error) {
 // generates a new code + verify_token, stores the OTP row,
 // fires sendOTPEmail in a goroutine (soft-fail), and returns the raw verify_token.
 func (s *Service) issueOTPAndToken(ctx context.Context, user *User) (verifyToken string, expiresIn int, err error) {
+	// Per-email OTP rate limit (Valkey distributed, fail-open on Valkey-down).
+	if s.cache != nil && user.Email != nil {
+		key := "pf:rl:otp:email:" + sha256Prefix(*user.Email)
+		allowed, ok, _ := s.cache.RateLimitAllow(ctx, key,
+			s.cfg.RateLimit.OTPEmailLimit,
+			s.cfg.RateLimit.OTPEmailWindow,
+		)
+		if ok && !allowed {
+			return "", 0, ErrTooManyRequests
+		}
+		// ok=false (Valkey down) → proceed without per-email limit;
+		// the existing per-OTP MaxAttempts guard remains active.
+	}
+
 	if err := s.repo.ConsumeAllUserEmailOTPs(ctx, user.ID); err != nil {
 		return "", 0, fmt.Errorf("invalidating prior otps: %w", err)
 	}

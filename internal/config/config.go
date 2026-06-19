@@ -105,6 +105,13 @@ type Config struct {
 		CatalogTTL     time.Duration // CACHE_TTL_CATALOG; default 10m
 		EntitlementTTL time.Duration // CACHE_TTL_ENTITLEMENT; default 2m
 	}
+	RateLimit struct {
+		IPLimit        int           // RL_IP_LIMIT; default 10
+		IPWindow       time.Duration // RL_IP_WINDOW; default 60s
+		OTPEmailLimit  int           // RL_OTP_EMAIL_LIMIT; default 5
+		OTPEmailWindow time.Duration // RL_OTP_EMAIL_WINDOW; default 10m
+		NotifSeenTTL   time.Duration // RL_NOTIF_SEEN_TTL; default 24h
+	}
 }
 
 func Load() (*Config, error) {
@@ -262,6 +269,26 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("invalid CACHE_TTL_ENTITLEMENT: %w", err)
 	}
 	cfg.Cache.EntitlementTTL = cacheEntitlementTTL
+
+	cfg.RateLimit.IPLimit = getIntEnv("RL_IP_LIMIT", 10)
+	rlIPWindow, err := time.ParseDuration(getEnv("RL_IP_WINDOW", "60s"))
+	if err != nil {
+		return nil, fmt.Errorf("invalid RL_IP_WINDOW: %w", err)
+	}
+	cfg.RateLimit.IPWindow = rlIPWindow
+
+	cfg.RateLimit.OTPEmailLimit = getIntEnv("RL_OTP_EMAIL_LIMIT", 5)
+	rlOTPEmailWindow, err := time.ParseDuration(getEnv("RL_OTP_EMAIL_WINDOW", "10m"))
+	if err != nil {
+		return nil, fmt.Errorf("invalid RL_OTP_EMAIL_WINDOW: %w", err)
+	}
+	cfg.RateLimit.OTPEmailWindow = rlOTPEmailWindow
+
+	notifSeenTTL, err := time.ParseDuration(getEnv("RL_NOTIF_SEEN_TTL", "24h"))
+	if err != nil {
+		return nil, fmt.Errorf("invalid RL_NOTIF_SEEN_TTL: %w", err)
+	}
+	cfg.RateLimit.NotifSeenTTL = notifSeenTTL
 
 	return cfg, nil
 }

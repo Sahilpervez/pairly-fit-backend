@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/pairly/fit-backend/internal/config"
+	"github.com/pairly/fit-backend/internal/platform/cache"
 	"github.com/pairly/fit-backend/internal/push"
 )
 
@@ -23,17 +25,23 @@ type Service struct {
 	pusher   push.Pusher
 	presence PresenceChecker // Supabase chat_presence check
 	idCache  *MessageIDCache // in-memory idempotency LRU
+	cache    cache.Cache     // nil-safe; distributed idempotency via SET NX EX
+	cfg      *config.Config  // nil-safe when cache is nil
 	log      *slog.Logger
 }
 
 // NewService creates a new notification Service.
 // presence: must be a *supabase.Client (or a test fake) — consumer-local interface pattern.
 // idCache: pass NewMessageIDCache(2048) from cmd/api/main.go.
+// cache: used for distributed idempotency via SET NX EX; nil = in-memory only.
+// cfg: required when cache is non-nil for RateLimit.NotifSeenTTL.
 func NewService(
 	repo Repository,
 	pusher push.Pusher,
 	presence PresenceChecker,
 	idCache *MessageIDCache,
+	cache cache.Cache,
+	cfg *config.Config,
 	log *slog.Logger,
 ) *Service {
 	return &Service{
@@ -41,6 +49,8 @@ func NewService(
 		pusher:   pusher,
 		presence: presence,
 		idCache:  idCache,
+		cache:    cache,
+		cfg:      cfg,
 		log:      log,
 	}
 }
@@ -153,8 +163,9 @@ func (s *Service) SendToTokens(_ context.Context, tokens []string, payload push.
 // translates these to HTTP 500 so Supabase sees a failure (though with no retry
 // in v1, the net effect is a lost push).
 func (s *Service) HandleNewMessageWebhook(ctx context.Context, payload SupabaseMessageWebhookPayload) error {
-	// Step 1: idempotency — if message already processed, return 200 silently.
-	if s.idCache.Contains(payload.MessageID) {
+	// Step 1: idempotency — claim atomically (Valkey SET NX EX, fall back to in-memory).
+	// seenOrMark returns true if this is a duplicate; first occurrence proceeds.
+	if s.seenOrMark(ctx, payload.MessageID) {
 		s.log.Debug("webhook idempotency cache hit", "message_id", payload.MessageID)
 		return nil
 	}
@@ -170,7 +181,6 @@ func (s *Service) HandleNewMessageWebhook(ctx context.Context, payload SupabaseM
 		)
 	} else if present {
 		s.log.Debug("recipient present, skipping FCM", "recipient_id", payload.RecipientID)
-		s.idCache.Add(payload.MessageID)
 		return nil
 	}
 
@@ -186,7 +196,6 @@ func (s *Service) HandleNewMessageWebhook(ctx context.Context, payload SupabaseM
 			"recipient_id", payload.RecipientID,
 			"last_seen_at", lastSeen,
 		)
-		s.idCache.Add(payload.MessageID)
 		return nil
 	}
 
@@ -209,7 +218,6 @@ func (s *Service) HandleNewMessageWebhook(ctx context.Context, payload SupabaseM
 	}
 	if len(tokens) == 0 {
 		s.log.Debug("recipient has no device tokens, skipping FCM", "recipient_id", payload.RecipientID)
-		s.idCache.Add(payload.MessageID)
 		return nil
 	}
 
@@ -227,9 +235,36 @@ func (s *Service) HandleNewMessageWebhook(ctx context.Context, payload SupabaseM
 		},
 	})
 
-	// Mark as processed AFTER dispatch attempt to reduce duplicate-push window.
-	s.idCache.Add(payload.MessageID)
 	return nil
+}
+
+// seenOrMark claims a message ID atomically (SET NX EX via Valkey).
+// Returns true if the message is a duplicate and should be skipped.
+// Returns false if this is the first occurrence and the handler should proceed.
+//
+// Valkey available: SET NX EX is the authoritative claim.
+// Valkey unavailable: falls back to the in-memory MessageIDCache.
+func (s *Service) seenOrMark(ctx context.Context, id uuid.UUID) bool {
+	if s.cache != nil {
+		key := "pf:notif:seen:" + id.String()
+		firstSeen, ok, _ := s.cache.SeenOnce(ctx, key, s.cfg.RateLimit.NotifSeenTTL)
+		if ok {
+			// Valkey answered authoritatively.
+			if !firstSeen {
+				return true // duplicate
+			}
+			// Also record in-memory so within-instance retries during a Valkey blip are caught.
+			s.idCache.Add(id)
+			return false // first seen
+		}
+		// ok=false: Valkey unreachable — fall through to in-memory fallback.
+	}
+	// In-memory fallback (also the path when cache is nil).
+	if s.idCache.Contains(id) {
+		return true
+	}
+	s.idCache.Add(id)
+	return false
 }
 
 // notificationPayloadBytes marshals the webhook payload into a JSON blob

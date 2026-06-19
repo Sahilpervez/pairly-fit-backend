@@ -56,6 +56,18 @@ end
 return {1, ns, nsl}
 `
 
+// rlScript is the atomic fixed-window rate-limit Lua script.
+// KEYS[1] = counter key
+// ARGV[1] = limit (int string)
+// ARGV[2] = window seconds (int string); EXPIRE is set only on first INCR
+// Returns {allowed(0|1), count_after}.
+const rlScript = `
+local n = tonumber(redis.call('INCR', KEYS[1]))
+if n == 1 then redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2])) end
+if n > tonumber(ARGV[1]) then return {0, n} end
+return {1, n}
+`
+
 // Cache is the minimal interface used throughout the service layer.
 // All implementations must be fail-open: cache errors must never propagate
 // to callers; they are logged at Warn level and the operation continues as if
@@ -95,6 +107,18 @@ type Cache interface {
 	//                                 relies on TryConsume returning ok=false, triggering
 	//                                 the existing PG-gate fallback.
 	CountersExist(ctx context.Context, keys QuotaKeys) (bothPresent bool, ok bool, err error)
+
+	// RateLimitAllow atomically increments a fixed-window counter.
+	//   allowed=true,  ok=true  → request is within limit; allow.
+	//   allowed=false, ok=true  → limit exceeded; deny.
+	//   allowed=false, ok=false → Valkey unreachable; caller falls back to in-memory limiter.
+	RateLimitAllow(ctx context.Context, key string, limit int, window time.Duration) (allowed bool, ok bool, err error)
+
+	// SeenOnce atomically records key as first-seen via SET NX EX.
+	//   firstSeen=true,  ok=true  → first occurrence; caller should process.
+	//   firstSeen=false, ok=true  → duplicate; caller should skip.
+	//   firstSeen=false, ok=false → Valkey unreachable; caller falls back to in-memory dedup.
+	SeenOnce(ctx context.Context, key string, ttl time.Duration) (firstSeen bool, ok bool, err error)
 }
 
 // Compile-time interface checks.
@@ -366,6 +390,69 @@ func (c *valkeyCache) CountersExist(
 	return n == 2, true, nil
 }
 
+func (c *valkeyCache) RateLimitAllow(
+	ctx context.Context,
+	key string,
+	limit int,
+	window time.Duration,
+) (allowed bool, ok bool, err error) {
+	opCtx, cancel := c.opCtx(ctx)
+	defer cancel()
+
+	windowSecs := strconv.FormatInt(int64(window.Seconds()), 10)
+
+	cmd := c.client.B().Eval().
+		Script(rlScript).
+		Numkeys(1).
+		Key(key).
+		Arg(strconv.Itoa(limit), windowSecs).
+		Build()
+
+	result := c.client.Do(opCtx, cmd)
+	if err := result.Error(); err != nil {
+		c.log.WarnContext(ctx, "cache RateLimitAllow failed",
+			slog.String("key", key), slog.Any("err", err))
+		return false, false, err
+	}
+
+	vals, err := result.AsIntSlice()
+	if err != nil {
+		c.log.WarnContext(ctx, "cache RateLimitAllow decode failed",
+			slog.String("key", key), slog.Any("err", err))
+		return false, false, err
+	}
+	if len(vals) != 2 {
+		c.log.WarnContext(ctx, "cache RateLimitAllow unexpected array length",
+			slog.String("key", key), slog.Int("len", len(vals)))
+		return false, false, fmt.Errorf("cache: unexpected RateLimitAllow result length %d", len(vals))
+	}
+
+	return vals[0] == 1, true, nil
+}
+
+func (c *valkeyCache) SeenOnce(
+	ctx context.Context,
+	key string,
+	ttl time.Duration,
+) (firstSeen bool, ok bool, err error) {
+	opCtx, cancel := c.opCtx(ctx)
+	defer cancel()
+
+	cmd := c.client.B().Set().Key(key).Value("1").Nx().Ex(ttl).Build()
+	result := c.client.Do(opCtx, cmd)
+	if err := result.Error(); err != nil {
+		if valkey.IsValkeyNil(err) {
+			// NX conflict: key already exists → duplicate.
+			return false, true, nil
+		}
+		c.log.WarnContext(ctx, "cache SeenOnce failed",
+			slog.String("key", key), slog.Any("err", err))
+		return false, false, err
+	}
+	// SET NX succeeded (returned OK) → first occurrence.
+	return true, true, nil
+}
+
 // ---- NoopCache ----------------------------------------------------------
 
 // NoopCache is a no-op implementation used when no Valkey URL is configured.
@@ -398,4 +485,12 @@ func (n *NoopCache) SeedCounters(_ context.Context, _ QuotaKeys, _, _ int, _ tim
 
 func (n *NoopCache) CountersExist(_ context.Context, _ QuotaKeys) (bool, bool, error) {
 	return false, false, nil
+}
+
+func (n *NoopCache) RateLimitAllow(_ context.Context, _ string, _ int, _ time.Duration) (bool, bool, error) {
+	return false, false, nil // ok=false → caller falls to in-memory limiter
+}
+
+func (n *NoopCache) SeenOnce(_ context.Context, _ string, _ time.Duration) (bool, bool, error) {
+	return false, false, nil // ok=false → caller falls to in-memory MessageIDCache
 }

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/pairly/fit-backend/internal/platform/cache"
 )
 
 type visitor struct {
@@ -57,12 +58,21 @@ func (rl *rateLimiter) cleanup() {
 	}
 }
 
-func AuthRateLimit() gin.HandlerFunc {
-	rl := newRateLimiter(10, time.Minute)
-	return func(c *gin.Context) {
-		ip := c.ClientIP()
-		if !rl.allow(ip) {
-			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
+// AuthRateLimit returns a Gin middleware enforcing per-IP rate limiting.
+// c: used for distributed enforcement via Valkey; falls back to the in-memory
+// limiter when Valkey returns ok=false (unreachable or NoopCache).
+func AuthRateLimit(c cache.Cache, limit int, window time.Duration) gin.HandlerFunc {
+	inMem := newRateLimiter(limit, window)
+	return func(ctx *gin.Context) {
+		ip := ctx.ClientIP()
+		key := "pf:rl:auth:ip:" + ip
+		allowed, ok, _ := c.RateLimitAllow(ctx.Request.Context(), key, limit, window)
+		if !ok {
+			// Valkey unavailable or NoopCache: fall back to per-instance in-memory limiter.
+			allowed = inMem.allow(ip)
+		}
+		if !allowed {
+			ctx.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
 				"error": gin.H{
 					"code":    "rate_limited",
 					"message": "too many requests, please try again later",
@@ -70,6 +80,6 @@ func AuthRateLimit() gin.HandlerFunc {
 			})
 			return
 		}
-		c.Next()
+		ctx.Next()
 	}
 }

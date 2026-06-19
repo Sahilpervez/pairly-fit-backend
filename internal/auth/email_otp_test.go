@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -230,12 +231,15 @@ func (r *fakeRepo) FindUserWithOnboarding(_ context.Context, userID uuid.UUID) (
 // ---------------------------------------------------------------------------
 
 type fakeEmailer struct {
+	mu    sync.Mutex
 	calls []struct{ to, code string }
 	err   error
 }
 
 func (e *fakeEmailer) SendOTP(_ context.Context, to, code string) error {
+	e.mu.Lock()
 	e.calls = append(e.calls, struct{ to, code string }{to, code})
+	e.mu.Unlock()
 	return e.err
 }
 

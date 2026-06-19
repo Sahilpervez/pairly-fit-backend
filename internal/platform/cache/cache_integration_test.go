@@ -175,3 +175,124 @@ func TestCountersExist_WarmAndCold(t *testing.T) {
 	assert.True(t, ok3)
 	assert.False(t, bothPresent3, "partial CountersExist (one key absent) must return bothPresent=false")
 }
+
+// ---------------------------------------------------------------------------
+// Phase 4: RateLimitAllow + SeenOnce integration tests
+// ---------------------------------------------------------------------------
+
+// uniqueRLKey returns a unique rate-limit key per test run.
+func uniqueRLKey(prefix string) string {
+	return fmt.Sprintf("pf:test:rl:%s:%s", prefix, uuid.New().String())
+}
+
+// uniqueSeenKey returns a unique idempotency key per test run.
+func uniqueSeenKey(prefix string) string {
+	return fmt.Sprintf("pf:test:seen:%s:%s", prefix, uuid.New().String())
+}
+
+// TestRateLimitAllow_DistributedCounter verifies that N requests within the
+// limit are allowed and the (N+1)th is rejected.
+func TestRateLimitAllow_DistributedCounter(t *testing.T) {
+	c := newIntegrationCache(t)
+	key := uniqueRLKey("counter")
+	const limit = 3
+
+	for i := 1; i <= limit; i++ {
+		allowed, ok, err := c.RateLimitAllow(context.Background(), key, limit, 60*time.Second)
+		require.NoError(t, err)
+		assert.True(t, ok, "call %d: ok must be true", i)
+		assert.True(t, allowed, "call %d: must be allowed (within limit=%d)", i, limit)
+	}
+
+	// N+1: must be rejected.
+	allowed, ok, err := c.RateLimitAllow(context.Background(), key, limit, 60*time.Second)
+	require.NoError(t, err)
+	assert.True(t, ok, "limit+1 call: ok must be true")
+	assert.False(t, allowed, "limit+1 call: must be rejected")
+}
+
+// TestRateLimitAllow_WindowReset verifies that a key with a 1-second window
+// auto-expires and the counter resets in the next window.
+func TestRateLimitAllow_WindowReset(t *testing.T) {
+	c := newIntegrationCache(t)
+	key := uniqueRLKey("window")
+	const limit = 2
+
+	// Fill the window.
+	for i := 0; i < limit; i++ {
+		allowed, ok, err := c.RateLimitAllow(context.Background(), key, limit, time.Second)
+		require.NoError(t, err)
+		assert.True(t, ok)
+		assert.True(t, allowed, "fill call %d must be allowed", i+1)
+	}
+
+	// Wait for window to expire.
+	time.Sleep(1100 * time.Millisecond)
+
+	// After expiry, counter resets — should be allowed again.
+	allowed, ok, err := c.RateLimitAllow(context.Background(), key, limit, time.Second)
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.True(t, allowed, "first call in new window must be allowed after TTL expiry")
+}
+
+// TestSeenOnce_FirstAndDuplicate verifies the SET NX EX semantics:
+// first call returns firstSeen=true, subsequent calls return firstSeen=false.
+func TestSeenOnce_FirstAndDuplicate(t *testing.T) {
+	c := newIntegrationCache(t)
+	key := uniqueSeenKey("dedup")
+
+	firstSeen, ok, err := c.SeenOnce(context.Background(), key, 24*time.Hour)
+	require.NoError(t, err)
+	assert.True(t, ok, "first SeenOnce: ok must be true")
+	assert.True(t, firstSeen, "first SeenOnce: firstSeen must be true")
+
+	// Second call — duplicate.
+	firstSeen2, ok2, err2 := c.SeenOnce(context.Background(), key, 24*time.Hour)
+	require.NoError(t, err2)
+	assert.True(t, ok2, "second SeenOnce: ok must be true")
+	assert.False(t, firstSeen2, "second SeenOnce: firstSeen must be false (duplicate)")
+
+	// Third call — still a duplicate.
+	firstSeen3, ok3, err3 := c.SeenOnce(context.Background(), key, 24*time.Hour)
+	require.NoError(t, err3)
+	assert.True(t, ok3)
+	assert.False(t, firstSeen3, "third SeenOnce: firstSeen must be false (still duplicate)")
+}
+
+// TestSeenOnce_ConcurrentRace fires N concurrent SeenOnce calls for the same
+// key and asserts exactly 1 first-seen and N-1 duplicates.
+func TestSeenOnce_ConcurrentRace(t *testing.T) {
+	c := newIntegrationCache(t)
+	key := uniqueSeenKey("race")
+
+	const N = 10
+	var (
+		mu         sync.Mutex
+		firstSeen  int
+		duplicates int
+	)
+
+	var wg sync.WaitGroup
+	wg.Add(N)
+	for range N {
+		go func() {
+			defer wg.Done()
+			fs, ok, err := c.SeenOnce(context.Background(), key, 24*time.Hour)
+			if !assert.NoError(t, err) || !assert.True(t, ok) {
+				return
+			}
+			mu.Lock()
+			if fs {
+				firstSeen++
+			} else {
+				duplicates++
+			}
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+
+	assert.Equal(t, 1, firstSeen, "exactly 1 goroutine must see firstSeen=true")
+	assert.Equal(t, N-1, duplicates, "exactly N-1 goroutines must see firstSeen=false (duplicate)")
+}
