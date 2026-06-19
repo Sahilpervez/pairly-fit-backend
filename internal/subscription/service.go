@@ -223,11 +223,13 @@ func (s *Service) TryConsumeQuota(
 		Superlikes: s.cfg.FreeSuperlikesPerDay,
 	}
 
-	// Phase 3: cold-key seeding can be gated behind a GetCounters EXISTS check
-	// to avoid the warm-path PG read. For now, seed unconditionally (simpler, correct).
-	dq, pgErr := s.repo.GetQuota(ctx, userID, day)
-	if pgErr == nil {
-		_ = s.cache.SeedCounters(ctx, keys, dq.SwipesUsed, dq.SuperlikesUsed, expireAt)
+	// Phase 3: skip the PG seed-read on the warm path. Seed from Postgres only when
+	// the counter keys are cold (absent), preserving cold-start anti-bypass.
+	present, existsOK, _ := s.cache.CountersExist(ctx, keys)
+	if existsOK && !present {
+		if dq, pgErr := s.repo.GetQuota(ctx, userID, day); pgErr == nil {
+			_ = s.cache.SeedCounters(ctx, keys, dq.SwipesUsed, dq.SuperlikesUsed, expireAt)
+		}
 	}
 
 	res, ok, _ := s.cache.TryConsume(ctx, keys, limits, isSuperlike, expireAt)

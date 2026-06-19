@@ -147,7 +147,8 @@ func TestTryConsumeQuota_Noop(t *testing.T) {
 	assert.True(t, allowed, "Noop path falls back to PG gate; 0 used → allowed")
 }
 
-// TestTryConsumeQuota_ColdStartAntiBypass is the security-relevant case
+// TestTryConsumeQuota_ColdStartAntiBypass is the security-relevant case (also covers
+// Phase 3 cold path: CountersExist returns cold → seed runs from PG → anti-bypass holds).
 // (design §3.4): a free user whose Postgres count is already AT the limit must
 // be rejected on the very FIRST swipe after a cold Valkey key — the cold key is
 // seeded from Postgres (NOT 0), so eviction/restart can never re-grant a fresh
@@ -217,6 +218,64 @@ func TestTryConsumeQuota_ReadAfterWriteConsistency(t *testing.T) {
 	assert.Equal(t, 1, today.SwipesUsed, "QuotaToday must reflect the gate's post-increment count from the same Valkey key")
 	assert.Equal(t, 5, today.SwipesLimit)
 	assert.False(t, today.IsPremium)
+}
+
+// TestTryConsumeQuota_WarmPath_NoPGRead proves that when both Valkey counter keys are
+// already present, TryConsumeQuota skips GetQuota entirely (zero PG reads). This is
+// the Phase 3 warm-path optimisation: a single Valkey EXISTS replaces a Postgres read.
+func TestTryConsumeQuota_WarmPath_NoPGRead(t *testing.T) {
+	fc := cachetest.NewFakeCache()
+	repo := &countingSubRepo{} // free user; GetQuota returns DailyQuota{} if called
+
+	userID := uuid.New()
+	now := time.Now()
+	day := utcDay(now)
+	keys := quotaKeys(userID, day)
+
+	// Pre-seed the FakeCache so CountersExist returns (true, true, nil).
+	// SeedCounters NX-seeds both keys; TryConsume will then find them warm.
+	err := fc.SeedCounters(context.Background(), keys, 1, 0, nextUTCMidnight(now))
+	require.NoError(t, err)
+
+	svc := NewService(repo, quotaCfg(5, 2), slog.Default(), fc)
+
+	allowed, snap, err := svc.TryConsumeQuota(context.Background(), userID, false)
+
+	require.NoError(t, err)
+	assert.True(t, allowed, "warm path: swipe must be allowed (1 used, limit=5)")
+	assert.Equal(t, 2, snap.SwipesUsed, "warm path: snapshot reflects post-increment count (seeded at 1, incremented to 2)")
+	assert.Equal(t, 0, repo.getQuotaCalls, "warm path: PG GetQuota must NOT be called when cache keys are present")
+}
+
+// TestTryConsumeQuota_PartialSeed_TreatedAsCold ensures that when only one of the
+// two counter keys is present (e.g. after an uneven eviction or a mid-seed race),
+// CountersExist returns bothPresent=false and the service falls through to the cold
+// path: GetQuota is called and SeedCounters re-seeds the missing key via NX.
+// This is the unit-level regression for design §5 "TestExistsGate_BothMustExist".
+func TestTryConsumeQuota_PartialSeed_TreatedAsCold(t *testing.T) {
+	fc := cachetest.NewFakeCache()
+	repo := &countingSubRepo{
+		getQuotaResult: &DailyQuota{SwipesUsed: 1, SuperlikesUsed: 0},
+	}
+
+	userID := uuid.New()
+	now := time.Now()
+	day := utcDay(now)
+	keys := quotaKeys(userID, day)
+
+	// Inject only the swipes key — superlikes key is absent.
+	// CountersExist must return (false, true, nil) → cold path → GetQuota runs.
+	fc.SetCounter(keys.Swipes, 1)
+
+	svc := NewService(repo, quotaCfg(5, 2), slog.Default(), fc)
+
+	allowed, snap, err := svc.TryConsumeQuota(context.Background(), userID, false)
+
+	require.NoError(t, err)
+	assert.True(t, allowed, "partial-seed: swipe is allowed (seeded at 1, limit=5)")
+	assert.Equal(t, 1, repo.getQuotaCalls, "partial-seed: PG GetQuota must be called (only one key present = cold)")
+	// After SeedCounters NX and TryConsume, swipes counter is 2 (seeded at 1, incremented).
+	assert.Equal(t, 2, snap.SwipesUsed, "partial-seed: snapshot reflects post-increment count")
 }
 
 // --- QuotaSnapshot tests -----------------------------------------------------

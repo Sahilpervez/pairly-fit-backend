@@ -85,6 +85,16 @@ type Cache interface {
 	// SeedCounters best-effort SET…NX…EX seeds cold keys from Postgres counts.
 	// Returns no fail-open signal; errors are logged internally.
 	SeedCounters(ctx context.Context, keys QuotaKeys, swipes, superlikes int, expireAt time.Time) error
+
+	// CountersExist reports whether both per-day quota counter keys are present in
+	// Valkey. A single EXISTS command is issued for both keys together.
+	//
+	//   bothPresent=true,  ok=true  → both keys exist; caller may skip the PG seed.
+	//   bothPresent=false, ok=true  → at least one key is absent; caller must seed from PG.
+	//   ok=false                    → Valkey unreachable; caller skips the seed block and
+	//                                 relies on TryConsume returning ok=false, triggering
+	//                                 the existing PG-gate fallback.
+	CountersExist(ctx context.Context, keys QuotaKeys) (bothPresent bool, ok bool, err error)
 }
 
 // Compile-time interface checks.
@@ -331,6 +341,31 @@ func (c *valkeyCache) SeedCounters(
 	return nil
 }
 
+func (c *valkeyCache) CountersExist(
+	ctx context.Context,
+	keys QuotaKeys,
+) (bothPresent bool, ok bool, err error) {
+	opCtx, cancel := c.opCtx(ctx)
+	defer cancel()
+
+	cmd := c.client.B().Exists().Key(keys.Swipes, keys.Superlikes).Build()
+	result := c.client.Do(opCtx, cmd)
+	if err := result.Error(); err != nil {
+		c.log.WarnContext(ctx, "cache CountersExist failed",
+			slog.String("swipes_key", keys.Swipes), slog.Any("err", err))
+		return false, false, err
+	}
+
+	n, err := result.AsInt64()
+	if err != nil {
+		c.log.WarnContext(ctx, "cache CountersExist decode failed",
+			slog.String("swipes_key", keys.Swipes), slog.Any("err", err))
+		return false, false, err
+	}
+
+	return n == 2, true, nil
+}
+
 // ---- NoopCache ----------------------------------------------------------
 
 // NoopCache is a no-op implementation used when no Valkey URL is configured.
@@ -359,4 +394,8 @@ func (n *NoopCache) GetCounters(_ context.Context, _ QuotaKeys) (int, int, bool,
 
 func (n *NoopCache) SeedCounters(_ context.Context, _ QuotaKeys, _, _ int, _ time.Time) error {
 	return nil
+}
+
+func (n *NoopCache) CountersExist(_ context.Context, _ QuotaKeys) (bool, bool, error) {
+	return false, false, nil
 }

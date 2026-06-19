@@ -142,3 +142,36 @@ func TestSeedCounters_NX_NoOverwrite(t *testing.T) {
 	assert.Equal(t, 3, sw, "NX must prevent overwrite: swipes must stay 3")
 	assert.Equal(t, 1, sl, "NX must prevent overwrite: superlikes must stay 1")
 }
+
+// TestCountersExist_WarmAndCold verifies the Phase 3 EXISTS gate against a real Valkey.
+// Cold path: fresh keyspace → CountersExist must report bothPresent=false.
+// Warm path: after SeedCounters → CountersExist must report bothPresent=true.
+func TestCountersExist_WarmAndCold(t *testing.T) {
+	c := newIntegrationCache(t)
+	keys := uniqueKeys("exists")
+	expireAt := time.Now().Add(60 * time.Second)
+
+	// Cold: neither key exists yet.
+	bothPresent, ok, err := c.CountersExist(context.Background(), keys)
+	require.NoError(t, err)
+	assert.True(t, ok, "cold CountersExist must return ok=true (Valkey reachable)")
+	assert.False(t, bothPresent, "cold CountersExist must return bothPresent=false (keys absent)")
+
+	// Warm: seed both keys.
+	require.NoError(t, c.SeedCounters(context.Background(), keys, 3, 1, expireAt))
+
+	bothPresent2, ok2, err2 := c.CountersExist(context.Background(), keys)
+	require.NoError(t, err2)
+	assert.True(t, ok2, "warm CountersExist must return ok=true")
+	assert.True(t, bothPresent2, "warm CountersExist must return bothPresent=true after SeedCounters")
+
+	// Partial: only the swipes key exists (simulate uneven state).
+	keysPartial := uniqueKeys("exists-partial")
+	swCmd := c.(*valkeyCache).client.B().Set().Key(keysPartial.Swipes).Value("1").Ex(60 * time.Second).Build()
+	c.(*valkeyCache).client.Do(context.Background(), swCmd)
+
+	bothPresent3, ok3, err3 := c.CountersExist(context.Background(), keysPartial)
+	require.NoError(t, err3)
+	assert.True(t, ok3)
+	assert.False(t, bothPresent3, "partial CountersExist (one key absent) must return bothPresent=false")
+}

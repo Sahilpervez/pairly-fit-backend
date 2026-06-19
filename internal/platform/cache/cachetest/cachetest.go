@@ -153,6 +153,28 @@ func (f *FakeCache) SeedCounters(_ context.Context, keys cache.QuotaKeys, swipes
 	return nil
 }
 
+// CountersExist reports whether both quota counter keys are present in the in-memory map.
+// Returns ok=true always (fake is never "down"). Callers must call SeedCounters (or allow
+// TryConsume to auto-create) before CountersExist can return bothPresent=true.
+func (f *FakeCache) CountersExist(_ context.Context, keys cache.QuotaKeys) (bool, bool, error) {
+	f.countersMu.Lock()
+	defer f.countersMu.Unlock()
+	_, swOK := f.counters[keys.Swipes]
+	_, slOK := f.counters[keys.Superlikes]
+	return swOK && slOK, true, nil
+}
+
+// SetCounter directly plants a single counter key in the fake store. It is
+// intended for tests that need to simulate partial-seed state (e.g. only the
+// swipes key is present) without going through SeedCounters, which always
+// seeds both keys together. Do not use in production code.
+func (f *FakeCache) SetCounter(key string, value int64) {
+	f.countersMu.Lock()
+	defer f.countersMu.Unlock()
+	v := value
+	f.counters[key] = &v
+}
+
 // ---- ErrCache -----------------------------------------------------------
 
 // ErrCache is an always-failing cache implementation that still honours the
@@ -183,4 +205,8 @@ func (e *ErrCache) GetCounters(_ context.Context, _ cache.QuotaKeys) (int, int, 
 
 func (e *ErrCache) SeedCounters(_ context.Context, _ cache.QuotaKeys, _, _ int, _ time.Time) error {
 	return nil
+}
+
+func (e *ErrCache) CountersExist(_ context.Context, _ cache.QuotaKeys) (bool, bool, error) {
+	return false, false, nil // ok=false = Valkey-down signal; routes to PG-gate fallback
 }
