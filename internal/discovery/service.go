@@ -16,6 +16,7 @@ import (
 	"github.com/pairly/fit-backend/internal/config"
 	"github.com/pairly/fit-backend/internal/domain"
 	"github.com/pairly/fit-backend/internal/platform/cache"
+	"golang.org/x/sync/singleflight"
 	"gorm.io/gorm"
 )
 
@@ -72,6 +73,7 @@ type Service struct {
 	cfg       *config.Config
 	cache     cache.Cache
 	feedTTL   time.Duration
+	sfGroup   singleflight.Group
 }
 
 // NewService creates a new discovery Service.
@@ -97,46 +99,63 @@ func NewService(
 // GetFeed returns discovery cards filtered by location, age, interests, and pagination.
 func (s *Service) GetFeed(ctx context.Context, viewerID uuid.UUID, params FeedParams) ([]DiscoveryCard, error) {
 	key := feedKey(viewerID, params)
+
+	// Fast path — stays OUTSIDE Do.
 	var cached []DiscoveryCard
 	if found, _ := s.cache.GetJSON(ctx, key, &cached); found {
 		return cached, nil
 	}
 
-	viewer, err := s.userRepo.FindUserByID(ctx, viewerID)
-	if err != nil {
-		if !errors.Is(err, ErrProfileNotFound) {
+	// Miss path — coalesce concurrent identical-key misses so only one goroutine
+	// runs the expensive Postgres load; all concurrent waiters share the result.
+	val, err, _ := s.sfGroup.Do(key, func() (any, error) {
+		// Double-check: a previous leader may have populated the cache while this
+		// goroutine was queued behind the in-flight lock.
+		var dc []DiscoveryCard
+		if found, _ := s.cache.GetJSON(ctx, key, &dc); found {
+			return dc, nil
+		}
+
+		viewer, err := s.userRepo.FindUserByID(ctx, viewerID)
+		if err != nil {
+			if !errors.Is(err, ErrProfileNotFound) {
+				return nil, err
+			}
+			// A profile-less viewer still gets a non-empty feed: synthesize a minimal
+			// viewer so buildFeedCards' Tier-3 fallback returns global candidates.
+			viewer = &UserProfile{ID: viewerID}
+		}
+
+		centerHash := ""
+		if viewer.Geohash != nil && *viewer.Geohash != "" {
+			centerHash = *viewer.Geohash
+		} else if viewer.Lat != nil && viewer.Lng != nil {
+			centerHash = geohash.EncodeWithPrecision(*viewer.Lat, *viewer.Lng, 5)
+		}
+
+		var neighbors []string
+		if centerHash != "" {
+			neighbors = getNeighborHashes(centerHash)
+		}
+
+		// Get boosted user IDs.
+		boostedIDs, err := s.getBoostedUserIDs(ctx)
+		if err != nil {
 			return nil, err
 		}
-		// A profile-less viewer still gets a non-empty feed: synthesize a minimal
-		// viewer so buildFeedCards' Tier-3 fallback returns global candidates.
-		viewer = &UserProfile{ID: viewerID}
-	}
 
-	centerHash := ""
-	if viewer.Geohash != nil && *viewer.Geohash != "" {
-		centerHash = *viewer.Geohash
-	} else if viewer.Lat != nil && viewer.Lng != nil {
-		centerHash = geohash.EncodeWithPrecision(*viewer.Lat, *viewer.Lng, 5)
-	}
+		cards, err := s.buildFeedCards(ctx, viewer, neighbors, params, boostedIDs)
+		if err != nil {
+			return nil, err
+		}
 
-	var neighbors []string
-	if centerHash != "" {
-		neighbors = getNeighborHashes(centerHash)
-	}
-
-	// Get boosted user IDs
-	boostedIDs, err := s.getBoostedUserIDs(ctx)
+		_ = s.cache.SetJSON(ctx, key, cards, s.feedTTL)
+		return cards, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-
-	cards, err := s.buildFeedCards(ctx, viewer, neighbors, params, boostedIDs)
-	if err != nil {
-		return nil, err
-	}
-
-	_ = s.cache.SetJSON(ctx, key, cards, s.feedTTL)
-	return cards, nil
+	return val.([]DiscoveryCard), nil
 }
 
 // feedKey builds a stable cache key for a viewerID + FeedParams combination.

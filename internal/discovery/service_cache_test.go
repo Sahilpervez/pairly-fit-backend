@@ -2,6 +2,8 @@ package discovery
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -143,4 +145,182 @@ func TestGetFeed_FailOpen(t *testing.T) {
 
 	_, err := svc.GetFeed(context.Background(), uuid.New(), FeedParams{})
 	require.NoError(t, err, "cache errors must never propagate to caller")
+}
+
+// --- singleflight tests -------------------------------------------------------
+
+// countingUserRepo counts FindUserByID calls for singleflight coalescing tests.
+// A mutex guards the counter so the struct is safe under concurrent access.
+type countingUserRepo struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (r *countingUserRepo) FindUserByID(_ context.Context, id uuid.UUID) (*UserProfile, error) {
+	r.mu.Lock()
+	r.calls++
+	r.mu.Unlock()
+	return &UserProfile{ID: id}, nil
+}
+
+// errFindUserRepo implements UserRepository; FindUserByID always returns wantErr.
+type errFindUserRepo struct {
+	wantErr error
+}
+
+func (r *errFindUserRepo) FindUserByID(_ context.Context, _ uuid.UUID) (*UserProfile, error) {
+	return nil, r.wantErr
+}
+
+// TestGetFeed_SF_Coalescing proves that N concurrent misses on the same key
+// produce exactly one FindUserByID call (singleflight leader-only load).
+func TestGetFeed_SF_Coalescing(t *testing.T) {
+	const n = 10
+	fc := cachetest.NewFakeCache()
+	feedRepo := &countingFeedRepo{}
+	userRepo := &countingUserRepo{}
+	svc := NewService(feedRepo, userRepo, nil, nil, feedCfg(), fc)
+
+	ctx := context.Background()
+	viewerID := uuid.New()
+	params := FeedParams{}
+
+	var (
+		wg      sync.WaitGroup
+		mu      sync.Mutex
+		results [][]DiscoveryCard
+		errs    []error
+		start   = make(chan struct{})
+	)
+
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			cards, err := svc.GetFeed(ctx, viewerID, params)
+			mu.Lock()
+			results = append(results, cards)
+			errs = append(errs, err)
+			mu.Unlock()
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	for i, err := range errs {
+		require.NoError(t, err, "goroutine %d must not error", i)
+	}
+
+	userRepo.mu.Lock()
+	calls := userRepo.calls
+	userRepo.mu.Unlock()
+
+	assert.Equal(t, 1, calls, "FindUserByID must be called exactly once (leader only)")
+	assert.Equal(t, 1, fc.Sets, "cache must be populated exactly once")
+
+	for i, cards := range results {
+		assert.Equal(t, results[0], cards, "waiter %d must get same cards as leader", i)
+	}
+}
+
+// TestGetFeed_SF_HitShortCircuits verifies that the outer fast-path GetJSON hit
+// bypasses sfGroup.Do entirely — FindUserByID is not called a second time.
+func TestGetFeed_SF_HitShortCircuits(t *testing.T) {
+	fc := cachetest.NewFakeCache()
+	feedRepo := &countingFeedRepo{}
+	userRepo := &countingUserRepo{}
+	svc := NewService(feedRepo, userRepo, nil, nil, feedCfg(), fc)
+
+	ctx := context.Background()
+	viewerID := uuid.New()
+	params := FeedParams{}
+
+	// First call — populates cache and records the leader's repo calls.
+	_, err := svc.GetFeed(ctx, viewerID, params)
+	require.NoError(t, err)
+
+	userRepo.mu.Lock()
+	callsAfterFirst := userRepo.calls
+	userRepo.mu.Unlock()
+
+	// Second call — must hit the outer fast path and not enter Do.
+	_, err = svc.GetFeed(ctx, viewerID, params)
+	require.NoError(t, err)
+
+	userRepo.mu.Lock()
+	callsAfterSecond := userRepo.calls
+	userRepo.mu.Unlock()
+
+	assert.Equal(t, callsAfterFirst, callsAfterSecond,
+		"cache hit must not increment FindUserByID calls")
+}
+
+// TestGetFeed_SF_ErrorPropagates verifies that when the leader's FindUserByID
+// returns an unexpected error, all concurrent waiters receive that error.
+func TestGetFeed_SF_ErrorPropagates(t *testing.T) {
+	wantErr := errors.New("pg down")
+
+	const n = 5
+	// ErrCache forces every GetJSON call to miss so all goroutines enter Do.
+	svc := NewService(
+		&countingFeedRepo{},
+		&errFindUserRepo{wantErr: wantErr},
+		nil, nil, feedCfg(), &cachetest.ErrCache{},
+	)
+
+	ctx := context.Background()
+	viewerID := uuid.New()
+	params := FeedParams{}
+
+	var (
+		wg    sync.WaitGroup
+		mu    sync.Mutex
+		errs  []error
+		start = make(chan struct{})
+	)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := svc.GetFeed(ctx, viewerID, params)
+			mu.Lock()
+			errs = append(errs, err)
+			mu.Unlock()
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	for i, err := range errs {
+		assert.True(t, errors.Is(err, wantErr),
+			"goroutine %d must receive wantErr; got %v", i, err)
+	}
+}
+
+// TestGetFeed_SF_DistinctKeysIndependent verifies that two different viewerIDs
+// produce independent cache keys and each elects its own leader.
+func TestGetFeed_SF_DistinctKeysIndependent(t *testing.T) {
+	fc := cachetest.NewFakeCache()
+	feedRepo := &countingFeedRepo{}
+	userRepo := &countingUserRepo{}
+	svc := NewService(feedRepo, userRepo, nil, nil, feedCfg(), fc)
+
+	ctx := context.Background()
+	viewerID1 := uuid.New()
+	viewerID2 := uuid.New()
+	params := FeedParams{}
+
+	_, err := svc.GetFeed(ctx, viewerID1, params)
+	require.NoError(t, err)
+
+	_, err = svc.GetFeed(ctx, viewerID2, params)
+	require.NoError(t, err)
+
+	userRepo.mu.Lock()
+	calls := userRepo.calls
+	userRepo.mu.Unlock()
+
+	assert.Equal(t, 2, calls, "distinct viewerIDs must each elect their own leader")
 }

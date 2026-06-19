@@ -2,6 +2,8 @@ package user
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -257,4 +259,337 @@ func TestGetProfile_DelCalledOnWriteMethods(t *testing.T) {
 				"write method %q must Del the profile cache key", tt.name)
 		})
 	}
+}
+
+// --- singleflight tests -------------------------------------------------------
+
+// concurrentCountingProfileRepo is a thread-safe counting repo for singleflight tests.
+// GetProfile increments calls under a mutex; all other methods return safe zero values.
+type concurrentCountingProfileRepo struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (r *concurrentCountingProfileRepo) GetProfile(_ context.Context, id uuid.UUID) (*Profile, error) {
+	r.mu.Lock()
+	r.calls++
+	r.mu.Unlock()
+	return &Profile{UserID: id}, nil
+}
+
+func (r *concurrentCountingProfileRepo) GetPhotos(_ context.Context, _ uuid.UUID) ([]Photo, error) {
+	return []Photo{}, nil
+}
+
+func (r *concurrentCountingProfileRepo) GetInterests(_ context.Context, _ uuid.UUID) ([]string, error) {
+	return []string{}, nil
+}
+
+func (r *concurrentCountingProfileRepo) GetWorkoutTimings(_ context.Context, _ uuid.UUID) ([]string, error) {
+	return []string{}, nil
+}
+
+func (r *concurrentCountingProfileRepo) GetFitnessGoals(_ context.Context, _ uuid.UUID) ([]string, error) {
+	return []string{}, nil
+}
+
+func (r *concurrentCountingProfileRepo) UpsertProfile(_ context.Context, _ *Profile) error {
+	return nil
+}
+
+func (r *concurrentCountingProfileRepo) SetLocation(_ context.Context, _ uuid.UUID, _, _ float64, _ string) error {
+	return nil
+}
+
+func (r *concurrentCountingProfileRepo) SetWomenOnlyMode(_ context.Context, _ uuid.UUID, _ bool) error {
+	return nil
+}
+
+func (r *concurrentCountingProfileRepo) AddPhoto(_ context.Context, _ *Photo) error {
+	return nil
+}
+
+func (r *concurrentCountingProfileRepo) DeletePhoto(_ context.Context, _, _ uuid.UUID) error {
+	return nil
+}
+
+func (r *concurrentCountingProfileRepo) ReorderPhotos(_ context.Context, _ uuid.UUID, _ map[uuid.UUID]int) error {
+	return nil
+}
+
+func (r *concurrentCountingProfileRepo) SetInterests(_ context.Context, _ uuid.UUID, _ []uuid.UUID) error {
+	return nil
+}
+
+func (r *concurrentCountingProfileRepo) SetWorkoutTimings(_ context.Context, _ uuid.UUID, _ []string) error {
+	return nil
+}
+
+func (r *concurrentCountingProfileRepo) SetFitnessGoals(_ context.Context, _ uuid.UUID, _ []string) error {
+	return nil
+}
+
+func (r *concurrentCountingProfileRepo) CompleteOnboarding(_ context.Context, _ uuid.UUID) error {
+	return nil
+}
+
+func (r *concurrentCountingProfileRepo) GetPublicProfile(_ context.Context, _, _ uuid.UUID) (*PublicProfileResponse, error) {
+	return &PublicProfileResponse{}, nil
+}
+
+func (r *concurrentCountingProfileRepo) GetInterestsAll(_ context.Context) ([]Interest, error) {
+	return []Interest{}, nil
+}
+
+func (r *concurrentCountingProfileRepo) DeleteAccount(_ context.Context, _ uuid.UUID, _ OutboxEnqueuer) error {
+	return nil
+}
+
+// compile-time interface check.
+var _ UserRepository = (*concurrentCountingProfileRepo)(nil)
+
+// errProfileRepo implements UserRepository; GetProfile always returns wantErr.
+type errProfileRepo struct {
+	wantErr error
+}
+
+func (r *errProfileRepo) GetProfile(_ context.Context, _ uuid.UUID) (*Profile, error) {
+	return nil, r.wantErr
+}
+
+func (r *errProfileRepo) GetPhotos(_ context.Context, _ uuid.UUID) ([]Photo, error) {
+	return []Photo{}, nil
+}
+
+func (r *errProfileRepo) GetInterests(_ context.Context, _ uuid.UUID) ([]string, error) {
+	return []string{}, nil
+}
+
+func (r *errProfileRepo) GetWorkoutTimings(_ context.Context, _ uuid.UUID) ([]string, error) {
+	return []string{}, nil
+}
+
+func (r *errProfileRepo) GetFitnessGoals(_ context.Context, _ uuid.UUID) ([]string, error) {
+	return []string{}, nil
+}
+
+func (r *errProfileRepo) UpsertProfile(_ context.Context, _ *Profile) error        { return nil }
+func (r *errProfileRepo) SetLocation(_ context.Context, _ uuid.UUID, _, _ float64, _ string) error {
+	return nil
+}
+func (r *errProfileRepo) SetWomenOnlyMode(_ context.Context, _ uuid.UUID, _ bool) error { return nil }
+func (r *errProfileRepo) AddPhoto(_ context.Context, _ *Photo) error                    { return nil }
+func (r *errProfileRepo) DeletePhoto(_ context.Context, _, _ uuid.UUID) error           { return nil }
+func (r *errProfileRepo) ReorderPhotos(_ context.Context, _ uuid.UUID, _ map[uuid.UUID]int) error {
+	return nil
+}
+func (r *errProfileRepo) SetInterests(_ context.Context, _ uuid.UUID, _ []uuid.UUID) error {
+	return nil
+}
+func (r *errProfileRepo) SetWorkoutTimings(_ context.Context, _ uuid.UUID, _ []string) error {
+	return nil
+}
+func (r *errProfileRepo) SetFitnessGoals(_ context.Context, _ uuid.UUID, _ []string) error {
+	return nil
+}
+func (r *errProfileRepo) CompleteOnboarding(_ context.Context, _ uuid.UUID) error { return nil }
+func (r *errProfileRepo) GetPublicProfile(_ context.Context, _, _ uuid.UUID) (*PublicProfileResponse, error) {
+	return &PublicProfileResponse{}, nil
+}
+func (r *errProfileRepo) GetInterestsAll(_ context.Context) ([]Interest, error) { return []Interest{}, nil }
+func (r *errProfileRepo) DeleteAccount(_ context.Context, _ uuid.UUID, _ OutboxEnqueuer) error {
+	return nil
+}
+
+var _ UserRepository = (*errProfileRepo)(nil)
+
+// TestGetProfile_SF_Coalescing proves that N concurrent misses on the same userID
+// produce exactly one GetProfile repo call (singleflight leader-only load).
+func TestGetProfile_SF_Coalescing(t *testing.T) {
+	const n = 10
+	fc := cachetest.NewFakeCache()
+	repo := &concurrentCountingProfileRepo{}
+	svc := NewService(repo, nil, minimalUserConfig(), &stubOutbox{}, fc)
+
+	ctx := context.Background()
+	userID := uuid.New()
+
+	var (
+		wg      sync.WaitGroup
+		mu      sync.Mutex
+		results []*ProfileResponse
+		errs    []error
+		start   = make(chan struct{})
+	)
+
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			resp, err := svc.GetProfile(ctx, userID, "female")
+			mu.Lock()
+			results = append(results, resp)
+			errs = append(errs, err)
+			mu.Unlock()
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	for i, err := range errs {
+		require.NoError(t, err, "goroutine %d must not error", i)
+	}
+
+	repo.mu.Lock()
+	calls := repo.calls
+	repo.mu.Unlock()
+
+	assert.Equal(t, 1, calls, "GetProfile repo call must be coalesced to 1")
+	assert.Equal(t, 1, fc.Sets, "cache must be populated exactly once")
+
+	for i, resp := range results {
+		assert.NotNil(t, resp, "goroutine %d must receive a non-nil response", i)
+	}
+}
+
+// TestGetProfile_SF_HitShortCircuits verifies that the outer fast-path GetJSON hit
+// bypasses sfGroup.Do entirely — the repo is not called a second time.
+func TestGetProfile_SF_HitShortCircuits(t *testing.T) {
+	fc := cachetest.NewFakeCache()
+	repo := &concurrentCountingProfileRepo{}
+	svc := NewService(repo, nil, minimalUserConfig(), &stubOutbox{}, fc)
+
+	ctx := context.Background()
+	userID := uuid.New()
+
+	// First call — populates cache.
+	_, err := svc.GetProfile(ctx, userID, "female")
+	require.NoError(t, err)
+
+	repo.mu.Lock()
+	callsAfterFirst := repo.calls
+	repo.mu.Unlock()
+
+	// Second call — must hit the outer fast path.
+	_, err = svc.GetProfile(ctx, userID, "female")
+	require.NoError(t, err)
+
+	repo.mu.Lock()
+	callsAfterSecond := repo.calls
+	repo.mu.Unlock()
+
+	assert.Equal(t, callsAfterFirst, callsAfterSecond,
+		"cache hit must not increment GetProfile repo calls")
+}
+
+// TestGetProfile_SF_ErrorPropagates verifies that the leader's repo error
+// propagates to all concurrent waiters.
+func TestGetProfile_SF_ErrorPropagates(t *testing.T) {
+	wantErr := errors.New("pg unavailable")
+
+	const n = 5
+	// ErrCache forces every GetJSON call to miss so all goroutines enter Do.
+	svc := NewService(
+		&errProfileRepo{wantErr: wantErr},
+		nil, minimalUserConfig(), &stubOutbox{}, &cachetest.ErrCache{},
+	)
+
+	ctx := context.Background()
+	userID := uuid.New()
+
+	var (
+		wg    sync.WaitGroup
+		mu    sync.Mutex
+		errs  []error
+		start = make(chan struct{})
+	)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := svc.GetProfile(ctx, userID, "female")
+			mu.Lock()
+			errs = append(errs, err)
+			mu.Unlock()
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	for i, err := range errs {
+		assert.True(t, errors.Is(err, wantErr),
+			"goroutine %d must receive wantErr; got %v", i, err)
+	}
+}
+
+// TestGetProfile_SF_DistinctUsersIndependent verifies that two different userIDs
+// produce independent leaders; repo.GetProfile must be called twice total.
+func TestGetProfile_SF_DistinctUsersIndependent(t *testing.T) {
+	fc := cachetest.NewFakeCache()
+	repo := &concurrentCountingProfileRepo{}
+	svc := NewService(repo, nil, minimalUserConfig(), &stubOutbox{}, fc)
+
+	ctx := context.Background()
+	userID1 := uuid.New()
+	userID2 := uuid.New()
+
+	_, err := svc.GetProfile(ctx, userID1, "female")
+	require.NoError(t, err)
+
+	_, err = svc.GetProfile(ctx, userID2, "male")
+	require.NoError(t, err)
+
+	repo.mu.Lock()
+	calls := repo.calls
+	repo.mu.Unlock()
+
+	assert.Equal(t, 2, calls, "distinct userIDs must each elect their own leader")
+}
+
+// TestGetProfile_SF_VerifiedGenderIsolation is the critical aliasing regression guard.
+// Two concurrent waiters with different verifiedGender values on a cold key must each
+// receive their own gender in the response, not the other waiter's.
+// This test must pass under -race.
+func TestGetProfile_SF_VerifiedGenderIsolation(t *testing.T) {
+	fc := cachetest.NewFakeCache()
+	repo := &concurrentCountingProfileRepo{}
+	svc := NewService(repo, nil, minimalUserConfig(), &stubOutbox{}, fc)
+
+	ctx := context.Background()
+	userID := uuid.New()
+
+	var (
+		wg    sync.WaitGroup
+		respA *ProfileResponse
+		respB *ProfileResponse
+		errA  error
+		errB  error
+		start = make(chan struct{})
+	)
+
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		respA, errA = svc.GetProfile(ctx, userID, "female")
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		respB, errB = svc.GetProfile(ctx, userID, "male")
+	}()
+	close(start)
+	wg.Wait()
+
+	require.NoError(t, errA)
+	require.NoError(t, errB)
+
+	assert.Equal(t, "female", respA.VerifiedGender,
+		"goroutine A must get its own verifiedGender, not goroutine B's")
+	assert.Equal(t, "male", respB.VerifiedGender,
+		"goroutine B must get its own verifiedGender, not goroutine A's")
+	assert.Equal(t, respA.ID, respB.ID,
+		"both goroutines must receive the same underlying profile ID")
 }

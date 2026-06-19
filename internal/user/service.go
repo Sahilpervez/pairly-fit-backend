@@ -12,6 +12,7 @@ import (
 	"github.com/pairly/fit-backend/internal/platform/cache"
 	"github.com/pairly/fit-backend/internal/platform/geo"
 	"github.com/pairly/fit-backend/internal/storage"
+	"golang.org/x/sync/singleflight"
 	"gorm.io/gorm"
 )
 
@@ -33,6 +34,7 @@ type Service struct {
 	outbox     OutboxEnqueuer
 	cache      cache.Cache
 	profileTTL time.Duration
+	sfGroup    singleflight.Group
 }
 
 // NewService creates a new user Service.
@@ -50,6 +52,8 @@ func NewService(repo UserRepository, storage storage.BlobStore, cfg *config.Conf
 // GetProfile returns the full profile for the authenticated user.
 func (s *Service) GetProfile(ctx context.Context, userID uuid.UUID, verifiedGender string) (*ProfileResponse, error) {
 	key := profileKey(userID)
+
+	// Fast path — stays OUTSIDE Do, stamps verifiedGender on hit.
 	var cached ProfileResponse
 	if found, _ := s.cache.GetJSON(ctx, key, &cached); found {
 		// verifiedGender comes from the JWT claim, not the DB, so it must never
@@ -58,91 +62,115 @@ func (s *Service) GetProfile(ctx context.Context, userID uuid.UUID, verifiedGend
 		return &cached, nil
 	}
 
-	p, err := s.repo.GetProfile(ctx, userID)
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return nil, ErrNotFound
+	// Miss path — coalesce concurrent identical-key misses so only one goroutine
+	// runs the expensive Postgres load; all concurrent waiters share the result.
+	// VerifiedGender is intentionally omitted from the cached struct and stamped
+	// per-caller below via a shallow copy to prevent aliasing across waiters.
+	val, err, _ := s.sfGroup.Do(key, func() (any, error) {
+		// Double-check: a previous leader may have populated the cache while this
+		// goroutine was queued behind the in-flight lock.
+		var dc ProfileResponse
+		if found, _ := s.cache.GetJSON(ctx, key, &dc); found {
+			return &dc, nil
 		}
-		return nil, fmt.Errorf("getting profile: %w", err)
-	}
 
-	photos, err := s.repo.GetPhotos(ctx, userID)
-	if err != nil {
-		return nil, fmt.Errorf("getting photos: %w", err)
-	}
-
-	interests, err := s.repo.GetInterests(ctx, userID)
-	if err != nil {
-		return nil, fmt.Errorf("getting interests: %w", err)
-	}
-
-	timings, err := s.repo.GetWorkoutTimings(ctx, userID)
-	if err != nil {
-		return nil, fmt.Errorf("getting workout timings: %w", err)
-	}
-
-	goals, err := s.repo.GetFitnessGoals(ctx, userID)
-	if err != nil {
-		return nil, fmt.Errorf("getting fitness goals: %w", err)
-	}
-
-	photoURLs := make([]string, len(photos))
-	for i, ph := range photos {
-		photoURLs[i] = ph.URL
-	}
-
-	var displayName string
-	if p.DisplayName != nil {
-		displayName = *p.DisplayName
-	}
-	var bio string
-	if p.Bio != nil {
-		bio = *p.Bio
-	}
-	var city string
-	if p.City != nil {
-		city = *p.City
-	}
-	var country string
-	if p.Country != nil {
-		country = *p.Country
-	}
-
-	var age *int
-	if p.Birthdate != nil {
-		now := time.Now()
-		ageYears := now.Year() - p.Birthdate.Year()
-		if now.YearDay() < p.Birthdate.YearDay() {
-			ageYears--
+		p, err := s.repo.GetProfile(ctx, userID)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return nil, ErrNotFound
+			}
+			return nil, fmt.Errorf("getting profile: %w", err)
 		}
-		age = &ageYears
-	}
 
-	isPremium := domain.Role(p.FitnessLevel) == domain.RoleAdmin ||
-		domain.Role(p.FitnessLevel) == domain.RoleCoach ||
-		domain.Role(p.FitnessLevel) == domain.RoleNutritionist
+		photos, err := s.repo.GetPhotos(ctx, userID)
+		if err != nil {
+			return nil, fmt.Errorf("getting photos: %w", err)
+		}
 
-	resp := &ProfileResponse{
-		ID:             userID,
-		DisplayName:    displayName,
-		Age:            age,
-		Bio:            bio,
-		Photos:         photoURLs,
-		Lat:            p.Lat,
-		Lng:            p.Lng,
-		City:           city,
-		Country:        country,
-		FitnessLevel:   p.FitnessLevel,
-		WomenOnlyMode:  p.WomenOnlyMode,
-		Interests:      interests,
-		WorkoutTimings: timings,
-		FitnessGoals:   goals,
-		VerifiedGender: verifiedGender,
-		OnboardingDone: p.OnboardingDone,
-		IsPremium:      isPremium,
+		interests, err := s.repo.GetInterests(ctx, userID)
+		if err != nil {
+			return nil, fmt.Errorf("getting interests: %w", err)
+		}
+
+		timings, err := s.repo.GetWorkoutTimings(ctx, userID)
+		if err != nil {
+			return nil, fmt.Errorf("getting workout timings: %w", err)
+		}
+
+		goals, err := s.repo.GetFitnessGoals(ctx, userID)
+		if err != nil {
+			return nil, fmt.Errorf("getting fitness goals: %w", err)
+		}
+
+		photoURLs := make([]string, len(photos))
+		for i, ph := range photos {
+			photoURLs[i] = ph.URL
+		}
+
+		var displayName string
+		if p.DisplayName != nil {
+			displayName = *p.DisplayName
+		}
+		var bio string
+		if p.Bio != nil {
+			bio = *p.Bio
+		}
+		var city string
+		if p.City != nil {
+			city = *p.City
+		}
+		var country string
+		if p.Country != nil {
+			country = *p.Country
+		}
+
+		var age *int
+		if p.Birthdate != nil {
+			now := time.Now()
+			ageYears := now.Year() - p.Birthdate.Year()
+			if now.YearDay() < p.Birthdate.YearDay() {
+				ageYears--
+			}
+			age = &ageYears
+		}
+
+		isPremium := domain.Role(p.FitnessLevel) == domain.RoleAdmin ||
+			domain.Role(p.FitnessLevel) == domain.RoleCoach ||
+			domain.Role(p.FitnessLevel) == domain.RoleNutritionist
+
+		resp := &ProfileResponse{
+			ID:             userID,
+			DisplayName:    displayName,
+			Age:            age,
+			Bio:            bio,
+			Photos:         photoURLs,
+			Lat:            p.Lat,
+			Lng:            p.Lng,
+			City:           city,
+			Country:        country,
+			FitnessLevel:   p.FitnessLevel,
+			WomenOnlyMode:  p.WomenOnlyMode,
+			Interests:      interests,
+			WorkoutTimings: timings,
+			FitnessGoals:   goals,
+			// VerifiedGender intentionally omitted — stamped per-caller below
+			// via shallow copy to prevent aliasing across concurrent waiters.
+			OnboardingDone: p.OnboardingDone,
+			IsPremium:      isPremium,
+		}
+		_ = s.cache.SetJSON(ctx, key, resp, s.profileTTL)
+		return resp, nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	_ = s.cache.SetJSON(ctx, key, resp, s.profileTTL)
-	return resp, nil
+	// Shallow copy per caller so each goroutine gets its own struct to stamp.
+	// All slice fields (Photos, Interests, WorkoutTimings, FitnessGoals) are
+	// read-only after construction — the handler marshals them without mutation.
+	resp := val.(*ProfileResponse)
+	result := *resp
+	result.VerifiedGender = verifiedGender
+	return &result, nil
 }
 
 // GetPublicProfile returns the public view of another user's profile.
