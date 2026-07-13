@@ -56,10 +56,11 @@ func (s *Service) ListMatches(ctx context.Context, userID uuid.UUID) ([]MatchLis
 	var items []MatchListItem
 	for _, m := range matches {
 		items = append(items, MatchListItem{
-			ID:      m.ID,
-			UserAID: m.UserAID,
-			UserBID: m.UserBID,
-			CreatedAt: m.CreatedAt,
+			ID:             m.ID,
+			UserAID:        m.UserAID,
+			UserBID:        m.UserBID,
+			ConversationID: m.ConversationID,
+			CreatedAt:      m.CreatedAt,
 			OtherUser: &OtherUserInfo{
 				ID:           m.OtherUserID,
 				Name:         m.OtherUserName,

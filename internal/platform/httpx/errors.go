@@ -9,13 +9,14 @@ import (
 )
 
 var (
-	ErrNotFound     = errors.New("not_found")
-	ErrUnauthorized = errors.New("unauthorized")
-	ErrForbidden    = errors.New("forbidden")
-	ErrConflict     = errors.New("conflict")
-	ErrValidation   = errors.New("validation_error")
-	ErrInternal     = errors.New("internal_error")
-	ErrBadRequest   = errors.New("bad_request")
+	ErrNotFound      = errors.New("not_found")
+	ErrUnauthorized  = errors.New("unauthorized")
+	ErrForbidden     = errors.New("forbidden")
+	ErrConflict      = errors.New("conflict")
+	ErrQuotaExceeded = errors.New("quota_exceeded")
+	ErrValidation    = errors.New("validation_error")
+	ErrInternal      = errors.New("internal_error")
+	ErrBadRequest    = errors.New("bad_request")
 )
 
 type AppError struct {
@@ -38,6 +39,8 @@ func WriteError(c *gin.Context, err error) {
 		c.JSON(http.StatusForbidden, errorEnvelope{Error: AppError{Code: "forbidden", Message: err.Error()}})
 	case errors.Is(err, ErrConflict):
 		c.JSON(http.StatusConflict, errorEnvelope{Error: AppError{Code: "conflict", Message: err.Error()}})
+	case errors.Is(err, ErrQuotaExceeded):
+		c.JSON(http.StatusTooManyRequests, errorEnvelope{Error: AppError{Code: "quota_exceeded", Message: err.Error()}})
 	case errors.Is(err, ErrValidation):
 		c.JSON(http.StatusUnprocessableEntity, errorEnvelope{Error: AppError{Code: "validation_error", Message: err.Error()}})
 	case errors.Is(err, ErrBadRequest):

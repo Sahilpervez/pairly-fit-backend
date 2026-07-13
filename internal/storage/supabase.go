@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -27,12 +28,13 @@ func NewSupabaseStore(baseURL, serviceRoleKey string) *SupabaseStore {
 
 func (s *SupabaseStore) PresignedUpload(ctx context.Context, key string, contentType string, ttl time.Duration) (UploadResult, error) {
 	url := fmt.Sprintf("%s/storage/v1/object/upload/sign/%s?expiresIn=%d", s.baseURL, key, int(ttl.Seconds()))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader("{}"))
 	if err != nil {
 		return UploadResult{}, fmt.Errorf("creating presigned request: %w", err)
 	}
 	req.Header.Set("apikey", s.serviceRoleKey)
 	req.Header.Set("Authorization", "Bearer "+s.serviceRoleKey)
+	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := s.http.Do(req)
 	if err != nil {
@@ -53,8 +55,16 @@ func (s *SupabaseStore) PresignedUpload(ctx context.Context, key string, content
 		return UploadResult{}, fmt.Errorf("decoding presign response: %w", err)
 	}
 
+	// The response `url` field is relative to /storage/v1, not to project root.
+	// Defensively prepend /storage/v1 if missing so the returned upload URL is
+	// always a complete absolute URL (see internal/supabase/client.go).
+	relativePath := result.URL
+	if !strings.HasPrefix(relativePath, "/storage/v1") {
+		relativePath = "/storage/v1" + relativePath
+	}
+
 	return UploadResult{
-		URL:    result.URL,
+		URL:    s.baseURL + relativePath,
 		Key:    key,
 		Fields: map[string]string{},
 	}, nil

@@ -24,6 +24,19 @@ type PhotoUploadRequest struct {
 	Position int    `json:"position" validate:"min=0,max=5"`
 }
 
+// PhotoPresignRequest asks for a presigned profile-photo upload URL.
+type PhotoPresignRequest struct {
+	ContentType string `json:"content_type" validate:"required,oneof=image/jpeg image/png image/webp"`
+}
+
+// PhotoPresignResponse is the presigned upload grant.
+type PhotoPresignResponse struct {
+	UploadURL string `json:"upload_url"` // presigned PUT target
+	PublicURL string `json:"public_url"` // what mobile passes to POST /onboarding/photos {url}
+	Key       string `json:"key"`        // profile-photos/<user_id>/<photo_uuid>.<ext>
+	ExpiresIn int    `json:"expires_in"` // 3600
+}
+
 // WomenOnlyModeRequest is the payload for updating women-only mode.
 type WomenOnlyModeRequest struct {
 	Enabled bool `json:"enabled"`
@@ -46,29 +59,36 @@ type GoalsRequest struct {
 
 // PhotoReorderRequest is the payload for reordering photos.
 type PhotoReorderRequest struct {
-	PhotoID uuid.UUID `json:"photo_id" validate:"required"`
-	Position int      `json:"position" validate:"min=0,max=5"`
+	PhotoID  uuid.UUID `json:"photo_id" validate:"required"`
+	Position int       `json:"position" validate:"min=0,max=5"`
+}
+
+// PhotoResponse is one profile photo with the id needed for delete/reorder.
+type PhotoResponse struct {
+	ID       uuid.UUID `json:"id"`
+	URL      string    `json:"url"`
+	Position int       `json:"position"`
 }
 
 // ProfileResponse is the full own-profile view.
 type ProfileResponse struct {
-	ID              uuid.UUID `json:"id"`
-	DisplayName     string    `json:"display_name"`
-	Age             *int      `json:"age,omitempty"`
-	Bio             string    `json:"bio"`
-	Photos          []string  `json:"photos"`
-	Lat             *float64  `json:"lat"`
-	Lng             *float64  `json:"lng"`
-	City            string    `json:"city"`
-	Country         string    `json:"country"`
-	FitnessLevel    string    `json:"fitness_level"`
-	WomenOnlyMode   bool      `json:"women_only_mode"`
-	Interests       []string  `json:"interests"`
-	WorkoutTimings  []string  `json:"workout_timings"`
-	FitnessGoals    []string  `json:"fitness_goals"`
-	VerifiedGender  string    `json:"verified_gender"`
-	OnboardingDone  bool      `json:"onboarding_completed"`
-	IsPremium       bool      `json:"is_premium"`
+	ID             uuid.UUID       `json:"id"`
+	DisplayName    string          `json:"display_name"`
+	Age            *int            `json:"age,omitempty"`
+	Bio            string          `json:"bio"`
+	Photos         []PhotoResponse `json:"photos"`
+	Lat            *float64        `json:"lat"`
+	Lng            *float64        `json:"lng"`
+	City           string          `json:"city"`
+	Country        string          `json:"country"`
+	FitnessLevel   string          `json:"fitness_level"`
+	WomenOnlyMode  bool            `json:"women_only_mode"`
+	Interests      []string        `json:"interests"`
+	WorkoutTimings []string        `json:"workout_timings"`
+	FitnessGoals   []string        `json:"fitness_goals"`
+	VerifiedGender string          `json:"verified_gender"`
+	OnboardingDone bool            `json:"onboarding_completed"`
+	IsPremium      bool            `json:"is_premium"`
 }
 
 // PublicProfileResponse is the public view of another user's profile.

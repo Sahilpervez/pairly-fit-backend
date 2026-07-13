@@ -2,6 +2,7 @@ package match
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -89,6 +90,50 @@ func buildMatchWithUsers(userAID, userBID uuid.UUID) *Match {
 }
 
 // --- tests -------------------------------------------------------------------
+
+func TestListMatches_MapsConversationID(t *testing.T) {
+	userID := uuid.New()
+	otherUserID := uuid.New()
+	conversationID := uuid.New()
+
+	repo := &fakeMatchRepo{
+		getMatches: func(_ context.Context, _ uuid.UUID) ([]MatchWithPreview, error) {
+			return []MatchWithPreview{
+				{
+					Match: Match{
+						ID:             uuid.New(),
+						UserAID:        userID,
+						UserBID:        otherUserID,
+						ConversationID: &conversationID,
+						CreatedAt:      time.Now(),
+					},
+					OtherUserID: otherUserID,
+				},
+				{
+					Match: Match{
+						ID:        uuid.New(),
+						UserAID:   userID,
+						UserBID:   uuid.New(),
+						CreatedAt: time.Now(),
+					},
+				},
+			}, nil
+		},
+	}
+
+	svc := NewService(repo, nil, nil)
+	got, err := svc.ListMatches(context.Background(), userID)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+
+	require.NotNil(t, got[0].ConversationID)
+	assert.Equal(t, conversationID, *got[0].ConversationID)
+	assert.Nil(t, got[1].ConversationID)
+
+	raw, err := json.Marshal(got[1])
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"conversation_id":null`)
+}
 
 // TestUnmatch_NilDBFallback_UsesLegacyPath verifies the spec-D5 nil-db guard:
 // when s.db is nil (unit-test only — production always injects a real db), the

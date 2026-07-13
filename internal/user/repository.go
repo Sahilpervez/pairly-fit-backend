@@ -19,6 +19,7 @@ type UserRepository interface {
 	UpsertProfile(ctx context.Context, p *Profile) error
 	SetLocation(ctx context.Context, userID uuid.UUID, lat, lng float64, geohash string) error
 	SetWomenOnlyMode(ctx context.Context, userID uuid.UUID, enabled bool) error
+	GetVerifiedGender(ctx context.Context, userID uuid.UUID) (string, error)
 	GetPhotos(ctx context.Context, userID uuid.UUID) ([]Photo, error)
 	AddPhoto(ctx context.Context, photo *Photo) error
 	DeletePhoto(ctx context.Context, photoID, userID uuid.UUID) error
@@ -104,6 +105,17 @@ func (r *PGRepository) SetWomenOnlyMode(ctx context.Context, userID uuid.UUID, e
 		return fmt.Errorf("setting women_only_mode: %w", err)
 	}
 	return nil
+}
+
+// GetVerifiedGender returns users.verified_gender ("female" | "male" | "unverified").
+func (r *PGRepository) GetVerifiedGender(ctx context.Context, userID uuid.UUID) (string, error) {
+	var gender string
+	if err := r.db.WithContext(ctx).Raw(
+		`SELECT verified_gender FROM users WHERE id = ?`, userID,
+	).Scan(&gender).Error; err != nil {
+		return "", fmt.Errorf("getting verified gender: %w", err)
+	}
+	return gender, nil
 }
 
 // GetPhotos returns all photos for a user ordered by position.

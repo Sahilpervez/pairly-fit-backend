@@ -50,6 +50,9 @@ func (r *fakeDeleteRepo) SetLocation(_ context.Context, _ uuid.UUID, _, _ float6
 func (r *fakeDeleteRepo) SetWomenOnlyMode(_ context.Context, _ uuid.UUID, _ bool) error {
 	panic("fakeDeleteRepo.SetWomenOnlyMode called unexpectedly")
 }
+func (r *fakeDeleteRepo) GetVerifiedGender(_ context.Context, _ uuid.UUID) (string, error) {
+	panic("fakeDeleteRepo.GetVerifiedGender called unexpectedly")
+}
 func (r *fakeDeleteRepo) GetPhotos(_ context.Context, _ uuid.UUID) ([]Photo, error) {
 	panic("fakeDeleteRepo.GetPhotos called unexpectedly")
 }

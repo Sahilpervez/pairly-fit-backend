@@ -19,8 +19,8 @@ import (
 
 // countingProfileRepo counts GetProfile calls and returns a minimal profile.
 type countingProfileRepo struct {
-	calls            int
-	upsertCalled     bool
+	calls             int
+	upsertCalled      bool
 	setLocationCalled bool
 }
 
@@ -57,6 +57,10 @@ func (r *countingProfileRepo) SetLocation(_ context.Context, _ uuid.UUID, _, _ f
 
 func (r *countingProfileRepo) SetWomenOnlyMode(_ context.Context, _ uuid.UUID, _ bool) error {
 	return nil
+}
+
+func (r *countingProfileRepo) GetVerifiedGender(_ context.Context, _ uuid.UUID) (string, error) {
+	return "female", nil
 }
 
 func (r *countingProfileRepo) AddPhoto(_ context.Context, _ *Photo) error {
@@ -215,7 +219,7 @@ func TestGetProfile_DelCalledOnWriteMethods(t *testing.T) {
 			return svc.SetLocation(ctx, userID, 1.0, 2.0)
 		}},
 		{"SetWomenOnlyMode", func(svc *Service) error {
-			return svc.SetWomenOnlyMode(ctx, userID, false, "male")
+			return svc.SetWomenOnlyMode(ctx, userID, false)
 		}},
 		{"AddPhoto", func(svc *Service) error {
 			return svc.AddPhoto(ctx, userID, "http://example.com/photo.jpg", 0)
@@ -305,6 +309,10 @@ func (r *concurrentCountingProfileRepo) SetWomenOnlyMode(_ context.Context, _ uu
 	return nil
 }
 
+func (r *concurrentCountingProfileRepo) GetVerifiedGender(_ context.Context, _ uuid.UUID) (string, error) {
+	return "female", nil
+}
+
 func (r *concurrentCountingProfileRepo) AddPhoto(_ context.Context, _ *Photo) error {
 	return nil
 }
@@ -373,13 +381,16 @@ func (r *errProfileRepo) GetFitnessGoals(_ context.Context, _ uuid.UUID) ([]stri
 	return []string{}, nil
 }
 
-func (r *errProfileRepo) UpsertProfile(_ context.Context, _ *Profile) error        { return nil }
+func (r *errProfileRepo) UpsertProfile(_ context.Context, _ *Profile) error { return nil }
 func (r *errProfileRepo) SetLocation(_ context.Context, _ uuid.UUID, _, _ float64, _ string) error {
 	return nil
 }
 func (r *errProfileRepo) SetWomenOnlyMode(_ context.Context, _ uuid.UUID, _ bool) error { return nil }
-func (r *errProfileRepo) AddPhoto(_ context.Context, _ *Photo) error                    { return nil }
-func (r *errProfileRepo) DeletePhoto(_ context.Context, _, _ uuid.UUID) error           { return nil }
+func (r *errProfileRepo) GetVerifiedGender(_ context.Context, _ uuid.UUID) (string, error) {
+	return "female", nil
+}
+func (r *errProfileRepo) AddPhoto(_ context.Context, _ *Photo) error          { return nil }
+func (r *errProfileRepo) DeletePhoto(_ context.Context, _, _ uuid.UUID) error { return nil }
 func (r *errProfileRepo) ReorderPhotos(_ context.Context, _ uuid.UUID, _ map[uuid.UUID]int) error {
 	return nil
 }
@@ -396,7 +407,9 @@ func (r *errProfileRepo) CompleteOnboarding(_ context.Context, _ uuid.UUID) erro
 func (r *errProfileRepo) GetPublicProfile(_ context.Context, _, _ uuid.UUID) (*PublicProfileResponse, error) {
 	return &PublicProfileResponse{}, nil
 }
-func (r *errProfileRepo) GetInterestsAll(_ context.Context) ([]Interest, error) { return []Interest{}, nil }
+func (r *errProfileRepo) GetInterestsAll(_ context.Context) ([]Interest, error) {
+	return []Interest{}, nil
+}
 func (r *errProfileRepo) DeleteAccount(_ context.Context, _ uuid.UUID, _ OutboxEnqueuer) error {
 	return nil
 }

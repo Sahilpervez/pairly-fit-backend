@@ -111,6 +111,7 @@ func (h *Handler) getFeed(c *gin.Context) {
 // @Security BearerAuth
 // @Param request body SwipeRequest true "Swipe payload"
 // @Success 200 {object} SwipeResponse
+// @Failure 429 {object} httpx.AppError "daily swipe limit reached"
 // @Failure 409 {object} httpx.AppError "already swiped"
 // @Failure 422 {object} httpx.AppError
 // @Router /discovery/swipe [post]
@@ -139,6 +140,8 @@ func (h *Handler) swipe(c *gin.Context) {
 			httpx.WriteError(c, httpx.ErrConflict)
 		case ErrSelfSwipe:
 			httpx.BadRequest(c, "cannot swipe on yourself", nil)
+		case ErrQuotaExceeded:
+			httpx.WriteError(c, httpx.ErrQuotaExceeded)
 		default:
 			httpx.WriteError(c, err)
 		}

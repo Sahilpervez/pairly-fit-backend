@@ -17,7 +17,20 @@ import (
 )
 
 var (
-	ErrForbidden = errors.New("forbidden")
+	ErrForbidden          = errors.New("forbidden")
+	ErrInvalidContentType = errors.New("unsupported content type")
+	ErrPhotoLimitReached  = errors.New("maximum of 6 photos allowed")
+)
+
+var photoContentTypeExtensions = map[string]string{
+	"image/jpeg": "jpg",
+	"image/png":  "png",
+	"image/webp": "webp",
+}
+
+const (
+	profilePhotoPresignTTL        = time.Hour
+	profilePhotoPresignTTLSeconds = 3600
 )
 
 // OutboxEnqueuer is the consumer-local interface for user.Service.
@@ -102,9 +115,13 @@ func (s *Service) GetProfile(ctx context.Context, userID uuid.UUID, verifiedGend
 			return nil, fmt.Errorf("getting fitness goals: %w", err)
 		}
 
-		photoURLs := make([]string, len(photos))
+		photoResps := make([]PhotoResponse, len(photos))
 		for i, ph := range photos {
-			photoURLs[i] = ph.URL
+			photoResps[i] = PhotoResponse{
+				ID:       ph.ID,
+				URL:      ph.URL,
+				Position: int(ph.Position),
+			}
 		}
 
 		var displayName string
@@ -143,7 +160,7 @@ func (s *Service) GetProfile(ctx context.Context, userID uuid.UUID, verifiedGend
 			DisplayName:    displayName,
 			Age:            age,
 			Bio:            bio,
-			Photos:         photoURLs,
+			Photos:         photoResps,
 			Lat:            p.Lat,
 			Lng:            p.Lng,
 			City:           city,
@@ -219,9 +236,15 @@ func (s *Service) SetLocation(ctx context.Context, userID uuid.UUID, lat, lng fl
 }
 
 // SetWomenOnlyMode updates the women's only mode flag.
-func (s *Service) SetWomenOnlyMode(ctx context.Context, userID uuid.UUID, enabled bool, verifiedGender string) error {
-	if enabled && verifiedGender != string(domain.GenderFemale) {
-		return ErrForbidden
+func (s *Service) SetWomenOnlyMode(ctx context.Context, userID uuid.UUID, enabled bool) error {
+	if enabled {
+		verifiedGender, err := s.repo.GetVerifiedGender(ctx, userID)
+		if err != nil {
+			return fmt.Errorf("getting verified gender: %w", err)
+		}
+		if verifiedGender != string(domain.GenderFemale) {
+			return ErrForbidden
+		}
 	}
 	if err := s.repo.SetWomenOnlyMode(ctx, userID, enabled); err != nil {
 		return fmt.Errorf("setting women_only_mode: %w", err)
@@ -237,7 +260,7 @@ func (s *Service) AddPhoto(ctx context.Context, userID uuid.UUID, url string, po
 		return fmt.Errorf("getting photos: %w", err)
 	}
 	if len(photos) >= 6 {
-		return errors.New("maximum of 6 photos allowed")
+		return ErrPhotoLimitReached
 	}
 
 	photo := &Photo{
@@ -251,6 +274,39 @@ func (s *Service) AddPhoto(ctx context.Context, userID uuid.UUID, url string, po
 	}
 	_ = s.cache.Del(ctx, profileKey(userID))
 	return nil
+}
+
+// PresignPhotoUpload returns a presigned upload grant for a new profile photo.
+func (s *Service) PresignPhotoUpload(
+	ctx context.Context,
+	userID uuid.UUID,
+	contentType string,
+) (*PhotoPresignResponse, error) {
+	ext, ok := photoContentTypeExtensions[contentType]
+	if !ok {
+		return nil, ErrInvalidContentType
+	}
+
+	photos, err := s.repo.GetPhotos(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("getting photos: %w", err)
+	}
+	if len(photos) >= 6 {
+		return nil, ErrPhotoLimitReached
+	}
+
+	key := fmt.Sprintf("profile-photos/%s/%s.%s", userID, uuid.New(), ext)
+	res, err := s.storage.PresignedUpload(ctx, key, contentType, profilePhotoPresignTTL)
+	if err != nil {
+		return nil, fmt.Errorf("presigning photo upload: %w", err)
+	}
+
+	return &PhotoPresignResponse{
+		UploadURL: res.URL,
+		PublicURL: s.storage.PublicURL(key),
+		Key:       key,
+		ExpiresIn: profilePhotoPresignTTLSeconds,
+	}, nil
 }
 
 // DeletePhoto removes a photo.
@@ -308,13 +364,26 @@ func (s *Service) CompleteOnboarding(ctx context.Context, userID uuid.UUID) erro
 }
 
 // GetInterestsAll returns all seed interests.
-func (s *Service) GetInterestsAll(ctx context.Context) ([]Interest, error) {
-	return s.repo.GetInterestsAll(ctx)
+func (s *Service) GetInterestsAll(ctx context.Context) ([]InterestResponse, error) {
+	interests, err := s.repo.GetInterestsAll(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]InterestResponse, len(interests))
+	for i, it := range interests {
+		out[i] = InterestResponse{
+			ID:       it.ID,
+			Slug:     it.Slug,
+			Label:    it.Label,
+			Category: it.Category,
+		}
+	}
+	return out, nil
 }
 
 // profileKey returns the cache key for a user's profile.
 func profileKey(id uuid.UUID) string {
-	return "pf:user:profile:" + id.String() + ":v1"
+	return "pf:user:profile:" + id.String() + ":v2"
 }
 
 // DeleteAccount soft-deletes the user account for App Store / Play Store compliance.

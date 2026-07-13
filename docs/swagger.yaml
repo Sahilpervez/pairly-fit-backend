@@ -484,6 +484,8 @@ definitions:
     type: object
   internal_match.MatchListItem:
     properties:
+      conversation_id:
+        type: string
       created_at:
         type: string
       id:
@@ -762,6 +764,32 @@ definitions:
       status:
         type: string
       tier:
+        type: string
+    type: object
+  internal_user.PhotoPresignRequest:
+    properties:
+      content_type:
+        enum:
+        - image/jpeg
+        - image/png
+        - image/webp
+        type: string
+    required:
+    - content_type
+    type: object
+  internal_user.PhotoPresignResponse:
+    properties:
+      expires_in:
+        description: "3600"
+        type: integer
+      key:
+        description: profile-photos/<user_id>/<photo_uuid>.<ext>
+        type: string
+      public_url:
+        description: what mobile passes to POST /onboarding/photos {url}
+        type: string
+      upload_url:
+        description: presigned PUT target
         type: string
     type: object
 info:
@@ -1927,6 +1955,10 @@ paths:
           description: Unprocessable Entity
           schema:
             $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "429":
+          description: daily swipe limit reached
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
       security:
       - BearerAuth: []
       summary: Swipe on a user
@@ -2473,6 +2505,48 @@ paths:
       summary: Update own nutritionist profile
       tags:
       - nutritionist
+  /profile/me/photos/presign:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        Returns a presigned URL for uploading a profile photo to Supabase Storage.
+        Mobile PUTs bytes directly to upload_url, then passes public_url to POST /onboarding/photos.
+      parameters:
+      - description: Presign request
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_user.PhotoPresignRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_user.PhotoPresignResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Presign profile photo upload URL
+      tags:
+      - profile
   /push-tokens:
     post:
       consumes:

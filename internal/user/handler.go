@@ -20,6 +20,16 @@ func NewHandler(svc *Service) *Handler {
 	return &Handler{svc: svc}
 }
 
+// writeUserError translates user domain sentinels to httpx errors.
+func writeUserError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, ErrPhotoLimitReached), errors.Is(err, ErrInvalidContentType):
+		httpx.WriteError(c, httpx.ErrValidation)
+	default:
+		httpx.WriteError(c, err)
+	}
+}
+
 // Register registers the user routes under the given v1 group.
 func (h *Handler) Register(rg *gin.RouterGroup) {
 	// Self-deletion — top-level /users/me
@@ -48,6 +58,7 @@ func (h *Handler) Register(rg *gin.RouterGroup) {
 		profile.PUT("/me/location", h.putLocation)
 		profile.PATCH("/me/women-only", h.patchWomenOnly)
 		profile.GET("/:id", h.getProfile)
+		profile.POST("/me/photos/presign", h.presignPhotoUpload)
 		profile.DELETE("/me/photos/:photoId", h.deletePhoto)
 		profile.PATCH("/me/photos/reorder", h.reorderPhotos)
 	}
@@ -81,8 +92,15 @@ func (h *Handler) deleteMe(c *gin.Context) {
 }
 
 func (h *Handler) getUserID(c *gin.Context) (uuid.UUID, string, error) {
-	userIDStr, _ := c.Get("userID")
-	userID, err := uuid.Parse(userIDStr.(string))
+	userIDValue, ok := c.Get("userID")
+	if !ok {
+		return uuid.Nil, "", httpx.ErrUnauthorized
+	}
+	userIDStr, ok := userIDValue.(string)
+	if !ok {
+		return uuid.Nil, "", httpx.ErrUnauthorized
+	}
+	userID, err := uuid.Parse(userIDStr)
 	if err != nil {
 		return uuid.Nil, "", httpx.ErrUnauthorized
 	}
@@ -218,10 +236,52 @@ func (h *Handler) onboardingPhotos(c *gin.Context) {
 	}
 
 	if err := h.svc.AddPhoto(c.Request.Context(), userID, req.URL, req.Position); err != nil {
-		httpx.WriteError(c, err)
+		writeUserError(c, err)
 		return
 	}
 	httpx.NoContent(c)
+}
+
+// presignPhotoUpload handles POST /profile/me/photos/presign.
+//
+//	@Summary		Presign profile photo upload URL
+//	@Description	Returns a presigned URL for uploading a profile photo to Supabase Storage.
+//	@Description	Mobile PUTs bytes directly to upload_url, then passes public_url to POST /onboarding/photos.
+//	@Tags			profile
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			body	body		PhotoPresignRequest	true	"Presign request"
+//	@Success		200		{object}	PhotoPresignResponse
+//	@Failure		400		{object}	httpx.AppError
+//	@Failure		401		{object}	httpx.AppError
+//	@Failure		422		{object}	httpx.AppError
+//	@Failure		500		{object}	httpx.AppError
+//	@Router			/profile/me/photos/presign [post]
+func (h *Handler) presignPhotoUpload(c *gin.Context) {
+	userID, _, err := h.getUserID(c)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+
+	var req PhotoPresignRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.BadRequest(c, "invalid request body", nil)
+		return
+	}
+	if err := validator.Validate(req); err != nil {
+		httpx.ValidationError(c, err.Error())
+		return
+	}
+
+	resp, err := h.svc.PresignPhotoUpload(c.Request.Context(), userID, req.ContentType)
+	if err != nil {
+		writeUserError(c, err)
+		return
+	}
+
+	httpx.OK(c, resp)
 }
 
 // onboardingComplete handles POST /onboarding/complete.
@@ -330,16 +390,6 @@ func (h *Handler) patchWomenOnly(c *gin.Context) {
 		httpx.Unauthorized(c, "invalid user id in token")
 		return
 	}
-	verifiedGender, _ := c.Get("genderVerified")
-	gv, ok := verifiedGender.(bool)
-	if !ok {
-		httpx.Unauthorized(c, "invalid gender verified flag")
-		return
-	}
-	var genderStr string
-	if gv {
-		genderStr = "verified"
-	}
 
 	var req WomenOnlyModeRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -347,7 +397,7 @@ func (h *Handler) patchWomenOnly(c *gin.Context) {
 		return
 	}
 
-	if err := h.svc.SetWomenOnlyMode(c.Request.Context(), userID, req.Enabled, genderStr); err != nil {
+	if err := h.svc.SetWomenOnlyMode(c.Request.Context(), userID, req.Enabled); err != nil {
 		if errors.Is(err, ErrForbidden) {
 			httpx.Forbidden(c, "women-only mode is only available for female users")
 			return

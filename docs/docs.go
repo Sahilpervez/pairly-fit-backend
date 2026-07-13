@@ -1795,6 +1795,12 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
                         }
+                    },
+                    "429": {
+                        "description": "daily swipe limit reached",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
                     }
                 }
             }
@@ -2646,6 +2652,69 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/profile/me/photos/presign": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Returns a presigned URL for uploading a profile photo to Supabase Storage.\nMobile PUTs bytes directly to upload_url, then passes public_url to POST /onboarding/photos.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "profile"
+                ],
+                "summary": "Presign profile photo upload URL",
+                "parameters": [
+                    {
+                        "description": "Presign request",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_user.PhotoPresignRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_user.PhotoPresignResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
                         "schema": {
                             "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
                         }
@@ -3705,6 +3774,9 @@ const docTemplate = `{
         "internal_match.MatchListItem": {
             "type": "object",
             "properties": {
+                "conversation_id": {
+                    "type": "string"
+                },
                 "created_at": {
                     "type": "string"
                 },
@@ -4121,6 +4193,43 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "tier": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_user.PhotoPresignRequest": {
+            "type": "object",
+            "required": [
+                "content_type"
+            ],
+            "properties": {
+                "content_type": {
+                    "type": "string",
+                    "enum": [
+                        "image/jpeg",
+                        "image/png",
+                        "image/webp"
+                    ]
+                }
+            }
+        },
+        "internal_user.PhotoPresignResponse": {
+            "type": "object",
+            "properties": {
+                "expires_in": {
+                    "description": "3600",
+                    "type": "integer"
+                },
+                "key": {
+                    "description": "profile-photos/\u003cuser_id\u003e/\u003cphoto_uuid\u003e.\u003cext\u003e",
+                    "type": "string"
+                },
+                "public_url": {
+                    "description": "what mobile passes to POST /onboarding/photos {url}",
+                    "type": "string"
+                },
+                "upload_url": {
+                    "description": "presigned PUT target",
                     "type": "string"
                 }
             }
