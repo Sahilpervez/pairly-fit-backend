@@ -22,6 +22,12 @@ type Repository interface {
 	Create(ctx context.Context, n *Notification) error
 	UpsertToken(ctx context.Context, t *PushToken) error
 	DeleteToken(ctx context.Context, userID, tokenID uuid.UUID) (int64, error)
+	// DeleteTokensByValue removes push token rows by their token string,
+	// with no owner scoping — an FCM-dead token is dead for every owner
+	// (unlike DeleteToken, which is user-scoped for the authed
+	// self-service DELETE /push-tokens/:id path). Used by the C3
+	// FCM-feedback reap in Service.SendToTokens.
+	DeleteTokensByValue(ctx context.Context, tokens []string) error
 	TokensForUser(ctx context.Context, userID uuid.UUID) ([]string, error)
 	// GetLastSeenAt returns the last_seen_at timestamp for a user.
 	// Returns (zero time, nil) if the user exists but has never been seen.
@@ -113,6 +119,18 @@ func (r *PGRepository) DeleteToken(ctx context.Context, userID, tokenID uuid.UUI
 		return 0, fmt.Errorf("deleting push token: %w", res.Error)
 	}
 	return res.RowsAffected, nil
+}
+
+// DeleteTokensByValue removes push_tokens rows whose token value is in
+// tokens. Not user-scoped — see the Repository interface doc comment.
+func (r *PGRepository) DeleteTokensByValue(ctx context.Context, tokens []string) error {
+	if len(tokens) == 0 {
+		return nil
+	}
+	if err := r.db.WithContext(ctx).Where("token IN ?", tokens).Delete(&PushToken{}).Error; err != nil {
+		return fmt.Errorf("deleting dead push tokens: %w", err)
+	}
+	return nil
 }
 
 // TokensForUser returns all FCM token strings for a given user.

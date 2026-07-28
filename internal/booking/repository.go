@@ -7,11 +7,19 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/lib/pq"
 	"gorm.io/gorm"
 
 	"github.com/pairly/fit-backend/internal/domain"
 	"github.com/pairly/fit-backend/internal/outbox"
 )
+
+// RatingAgg is one coach's aggregate rating.
+type RatingAgg struct {
+	Avg   float64
+	Count int
+}
 
 // Repository defines all data access operations owned by the booking package.
 type Repository interface {
@@ -54,6 +62,15 @@ type Repository interface {
 
 	// GetDietPlan returns a minimal diet plan ref for planID, or ErrPlanNotFound when missing.
 	GetDietPlan(ctx context.Context, planID uuid.UUID) (*DietPlanRef, error)
+
+	// CreateFeedback inserts a session_feedback row. A duplicate booking_id
+	// (unique/PK violation, pg code 23505) is returned as ErrAlreadyRated.
+	CreateFeedback(ctx context.Context, f *SessionFeedback) error
+
+	// RatingsForCoaches returns avg (rounded to 1dp) and count of non-cancelled-booking
+	// feedback per coach, for the given coach IDs. Coaches with no feedback are absent
+	// from the map.
+	RatingsForCoaches(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]RatingAgg, error)
 }
 
 // PGRepository is the PostgreSQL implementation of Repository using GORM.
@@ -266,4 +283,51 @@ func (r *PGRepository) GetDietPlan(ctx context.Context, planID uuid.UUID) (*Diet
 		return nil, ErrPlanNotFound
 	}
 	return &ref, nil
+}
+
+// CreateFeedback inserts a session_feedback row. A PK/unique violation
+// (pg code 23505) means the booking already has feedback → ErrAlreadyRated.
+func (r *PGRepository) CreateFeedback(ctx context.Context, f *SessionFeedback) error {
+	err := r.db.WithContext(ctx).Create(f).Error
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return ErrAlreadyRated
+		}
+		return fmt.Errorf("creating feedback: %w", err)
+	}
+	return nil
+}
+
+// RatingsForCoaches returns the avg (1dp) and count of feedback per coach,
+// ignoring feedback whose booking is cancelled. Coaches with no feedback are
+// absent from the returned map.
+func (r *PGRepository) RatingsForCoaches(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]RatingAgg, error) {
+	out := make(map[uuid.UUID]RatingAgg, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	type row struct {
+		CoachID uuid.UUID
+		Avg     float64
+		Count   int
+	}
+	var rows []row
+	err := r.db.WithContext(ctx).Raw(
+		`SELECT f.coach_id AS coach_id,
+                ROUND(AVG(f.rating)::numeric, 1)::float8 AS avg,
+                COUNT(*) AS count
+         FROM session_feedback f
+         JOIN bookings b ON b.id = f.booking_id AND b.status <> 'cancelled'
+         WHERE f.coach_id = ANY(?)
+         GROUP BY f.coach_id`,
+		pq.Array(ids),
+	).Scan(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("aggregating coach ratings: %w", err)
+	}
+	for _, rw := range rows {
+		out[rw.CoachID] = RatingAgg{Avg: rw.Avg, Count: rw.Count}
+	}
+	return out, nil
 }

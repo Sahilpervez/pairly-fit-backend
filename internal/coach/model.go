@@ -88,6 +88,9 @@ type CoachListResponse struct {
 	SessionModes    []string  `json:"session_modes,omitempty"`
 	HourlyRateCents *int      `json:"hourly_rate_cents,omitempty"`
 	Bio             string    `json:"bio,omitempty"`
+	RatingAvg       *float64  `json:"rating_avg,omitempty"`
+	RatingCount     *int      `json:"rating_count,omitempty"`
+	IsCertified     bool      `json:"is_certified"` // always emitted (no omitempty)
 }
 
 // CoachDetailResponse is returned when getting a single coach.
@@ -103,4 +106,6 @@ type CoachDetailResponse struct {
 	HourlyRateCents *int                 `json:"hourly_rate_cents,omitempty"`
 	Bio             string               `json:"bio,omitempty"`
 	Availability    []AvailabilitySlot   `json:"availability,omitempty"`
+	RatingAvg       *float64             `json:"rating_avg,omitempty"`
+	RatingCount     *int                 `json:"rating_count,omitempty"`
 }

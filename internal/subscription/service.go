@@ -2,7 +2,6 @@ package subscription
 
 import (
 	"context"
-	"crypto/subtle"
 	"fmt"
 	"log/slog"
 	"time"
@@ -129,28 +128,95 @@ func (s *Service) Checkout(_ context.Context, _ uuid.UUID, req CheckoutRequest) 
 	}, nil
 }
 
-// HandleWebhook validates the signature, then convergently upserts the subscription row.
-// Returns 200 on every successful apply including replays (idempotent, no 409).
+// HandleWebhook convergently upserts the subscription row from an
+// already-authenticated payload — signature verification happened in the
+// handler (see Handler.webhook). Returns 200-equivalent on every successful
+// apply including replays (idempotent, no 409).
 func (s *Service) HandleWebhook(ctx context.Context, req WebhookRequest) (WebhookResponse, error) {
-	// Signature check FIRST — constant-time compare per design mandate.
-	if !s.validSignature(req.Signature) {
-		return WebhookResponse{}, ErrInvalidSignature
-	}
-
 	userID, err := uuid.Parse(req.UserID)
 	if err != nil {
 		return WebhookResponse{}, fmt.Errorf("invalid user_id: %w", err)
 	}
-
 	// WebhookRequest has no period field — pass nil for periodEnd.
-	// Lazy-expiry only triggers when a future reconcile sets current_period_end.
-	sub, err := s.repo.UpsertFromWebhook(ctx, userID, req.Tier, req.Status, req.ProviderRef, nil)
+	return s.applyWebhook(ctx, userID, req.Tier, req.Status, req.ProviderRef, nil)
+}
+
+// applyWebhook is the shared convergent-upsert + entitlement-cache-invalidate
+// tail used by both the generic dev/test webhook (HandleWebhook) and the
+// RevenueCat webhook (HandleRevenueCatWebhook, Phase 9 D1).
+func (s *Service) applyWebhook(ctx context.Context, userID uuid.UUID, tier, status, providerRef string, periodEnd *time.Time) (WebhookResponse, error) {
+	sub, err := s.repo.UpsertFromWebhook(ctx, userID, tier, status, providerRef, periodEnd)
 	if err != nil {
 		return WebhookResponse{}, err
 	}
-
 	_ = s.cache.Del(ctx, entitlementKey(userID))
 	return WebhookResponse{Tier: sub.Tier, Status: sub.Status}, nil
+}
+
+// revenueCatEventStatus maps a RevenueCat event.type to our subscription
+// status. Returns ("", false) for event types this system intentionally
+// ignores — see the event→status table in docs/phase9-design.md §9.D/D1.
+func revenueCatEventStatus(eventType string) (string, bool) {
+	switch eventType {
+	case "INITIAL_PURCHASE", "RENEWAL", "UNCANCELLATION", "PRODUCT_CHANGE":
+		return string(domain.SubActive), true
+	case "CANCELLATION":
+		return string(domain.SubCancelled), true
+	case "EXPIRATION":
+		return string(domain.SubExpired), true
+	default:
+		return "", false
+	}
+}
+
+// HandleRevenueCatWebhook applies a RevenueCat subscription lifecycle event.
+// ignored=true means the event was intentionally not applied (unrecognized
+// event.type, or an event.type mapping to "active" whose product_id has no
+// entry in cfg.Subscription.RevenueCatProductTiers) — the caller (Handler)
+// must still respond 200, never a retry-provoking 4xx/5xx: RevenueCat retries
+// on any non-2xx, and a product we will never recognise must not retry forever.
+func (s *Service) HandleRevenueCatWebhook(ctx context.Context, userID uuid.UUID, eventType, productID, eventID string, expirationAtMs *int64) (ignored bool, err error) {
+	status, known := revenueCatEventStatus(eventType)
+	if !known {
+		s.log.WarnContext(ctx, "revenuecat webhook: ignoring unrecognized event type",
+			slog.String("event_type", eventType), slog.String("user_id", userID.String()))
+		return true, nil
+	}
+
+	var tier string
+	if status == string(domain.SubActive) {
+		mapped, ok := s.cfg.Subscription.RevenueCatProductTiers[productID]
+		if !ok {
+			s.log.WarnContext(ctx, "revenuecat webhook: ignoring unmapped product_id",
+				slog.String("product_id", productID), slog.String("user_id", userID.String()))
+			return true, nil
+		}
+		tier = mapped
+	} else {
+		// CANCELLATION/EXPIRATION: tier is unchanged per design — but
+		// UpsertFromWebhook always overwrites tier unconditionally, so we must
+		// read the current value and write it straight back. See Decision D1-3.
+		existing, gerr := s.repo.GetNewestByUser(ctx, userID)
+		switch {
+		case gerr == nil:
+			tier = existing.Tier
+		case gerr == ErrNotFound:
+			tier = string(domain.TierFree)
+		default:
+			return false, fmt.Errorf("looking up current tier for revenuecat %s event: %w", eventType, gerr)
+		}
+	}
+
+	var periodEnd *time.Time
+	if expirationAtMs != nil {
+		t := time.UnixMilli(*expirationAtMs)
+		periodEnd = &t
+	}
+
+	if _, err := s.applyWebhook(ctx, userID, tier, status, eventID, periodEnd); err != nil {
+		return false, err
+	}
+	return false, nil
 }
 
 // QuotaSnapshot returns the current quota state for a user on the given day.
@@ -298,16 +364,3 @@ func entitlementKey(id uuid.UUID) string {
 	return "pf:subscription:entitlement:" + id.String() + ":v1"
 }
 
-// webhookSecret returns the configured webhook shared secret.
-// Uses cfg.FaceScan.HMACSecret (FACE_SCAN_HMAC_SECRET env var) — optional, no required-check,
-// matching the existing optional treatment of this config field. If empty, only an empty
-// signature field passes constant-time comparison.
-func (s *Service) webhookSecret() string {
-	return s.cfg.FaceScan.HMACSecret
-}
-
-// validSignature performs a constant-time comparison of the request signature against
-// the configured shared secret. Constant-time even on a stub — design mandate.
-func (s *Service) validSignature(sig string) bool {
-	return subtle.ConstantTimeCompare([]byte(sig), []byte(s.webhookSecret())) == 1
-}

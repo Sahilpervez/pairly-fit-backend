@@ -1,9 +1,11 @@
 package middleware
 
 import (
+	"context"
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/pairly/fit-backend/internal/domain"
 	"github.com/pairly/fit-backend/internal/platform/httpx"
 )
@@ -19,7 +21,19 @@ type TokenVerifier interface {
 	VerifyToken(token string) (userID string, role domain.Role, genderVerified bool, tier string, err error)
 }
 
-func RequireAuth(verifier TokenVerifier) gin.HandlerFunc {
+// AccountChecker is the consumer-local interface for the A2 revocation check.
+// Satisfied structurally by *authstatus.Checker — see
+// docs/phase9-design.md §9.A/A2 and internal/platform/authstatus's package
+// doc comment for why this deliberately inverts CLAUDE.md rule #3.
+type AccountChecker interface {
+	IsActive(ctx context.Context, userID uuid.UUID) (bool, error)
+}
+
+// RequireAuth verifies the bearer JWT and, when checker is non-nil, the
+// account's live revocation status (A2). Passing checker=nil preserves the
+// pre-A2 behavior exactly (defensive default; the sole production call site
+// in cmd/api/main.go always passes a real *authstatus.Checker).
+func RequireAuth(verifier TokenVerifier, checker AccountChecker) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		header := c.GetHeader("Authorization")
 		if header == "" || !strings.HasPrefix(header, "Bearer ") {
@@ -34,6 +48,30 @@ func RequireAuth(verifier TokenVerifier) gin.HandlerFunc {
 			c.Abort()
 			return
 		}
+
+		if checker != nil {
+			uid, perr := uuid.Parse(userID)
+			if perr != nil {
+				httpx.Unauthorized(c, "invalid or expired token")
+				c.Abort()
+				return
+			}
+			active, aerr := checker.IsActive(c.Request.Context(), uid)
+			if aerr != nil {
+				// Postgres unreachable — 503, NOT 401. A 401 here trips the
+				// mobile app's global sign-out handler on a mere DB blip.
+				// See docs/phase9-design.md §9.A/A2 handoff constraint #2.
+				httpx.ServiceUnavailable(c, "unable to verify account status")
+				c.Abort()
+				return
+			}
+			if !active {
+				httpx.UnauthorizedCoded(c, "account_deleted", "account is deleted or banned")
+				c.Abort()
+				return
+			}
+		}
+
 		c.Set(UserIDKey, userID)
 		c.Set(UserRoleKey, role)
 		c.Set(GenderVerifiedKey, gv)

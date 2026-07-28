@@ -2,7 +2,9 @@ package booking
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,10 +21,11 @@ import (
 // fakeBookingRepo implements Repository. Each method can be overridden via a
 // function field; defaults return safe zero values.
 type fakeBookingRepo struct {
-	getByIDFn                   func(ctx context.Context, id uuid.UUID) (*Booking, error)
-	updateStatusFn              func(ctx context.Context, id uuid.UUID, from, to domain.BookingStatus) error
-	confirmTxFn                 func(ctx context.Context, id, convID, clientID, providerID uuid.UUID, enqueuer OutboxEnqueuer, db *gorm.DB) error
-	cancelTxFn                  func(ctx context.Context, id uuid.UUID, from domain.BookingStatus, conversationID *uuid.UUID, enqueuer OutboxEnqueuer, db *gorm.DB) error
+	getByIDFn        func(ctx context.Context, id uuid.UUID) (*Booking, error)
+	updateStatusFn   func(ctx context.Context, id uuid.UUID, from, to domain.BookingStatus) error
+	confirmTxFn      func(ctx context.Context, id, convID, clientID, providerID uuid.UUID, enqueuer OutboxEnqueuer, db *gorm.DB) error
+	cancelTxFn       func(ctx context.Context, id uuid.UUID, from domain.BookingStatus, conversationID *uuid.UUID, enqueuer OutboxEnqueuer, db *gorm.DB) error
+	createFeedbackFn func(ctx context.Context, f *SessionFeedback) error
 }
 
 func (r *fakeBookingRepo) Create(_ context.Context, _ *Booking) error { return nil }
@@ -87,6 +90,17 @@ func (r *fakeBookingRepo) GetDietPlan(_ context.Context, _ uuid.UUID) (*DietPlan
 	return nil, ErrPlanNotFound
 }
 
+func (r *fakeBookingRepo) CreateFeedback(ctx context.Context, f *SessionFeedback) error {
+	if r.createFeedbackFn != nil {
+		return r.createFeedbackFn(ctx, f)
+	}
+	return nil
+}
+
+func (r *fakeBookingRepo) RatingsForCoaches(_ context.Context, _ []uuid.UUID) (map[uuid.UUID]RatingAgg, error) {
+	return map[uuid.UUID]RatingAgg{}, nil
+}
+
 // fakeOutboxEnqueuer records Enqueue calls for booking service tests.
 type fakeOutboxEnqueuer struct {
 	calls []bookingEnqueueCall
@@ -114,11 +128,38 @@ func (e *fakeOutboxEnqueuer) Enqueue(
 	return e.err
 }
 
-// fakeBookingNotifier satisfies BookingNotifier and silently drops notifications.
-type fakeBookingNotifier struct{}
+// fakeBookingNotifier satisfies BookingNotifier and captures the last payload
+// it was called with. Zero-value stays a silent no-op, so its use as an
+// unconfigured field in every existing NewService(...) call is unchanged.
+// Notify is called from the service's detached notify goroutine, so access
+// to lastPayload is mutex-guarded for -race safety.
+type fakeBookingNotifier struct {
+	mu          sync.Mutex
+	lastPayload any
+}
 
-func (n *fakeBookingNotifier) Notify(_ context.Context, _ uuid.UUID, _ string, _ any) error {
+func (n *fakeBookingNotifier) Notify(_ context.Context, _ uuid.UUID, _ string, payload any) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.lastPayload = payload
 	return nil
+}
+
+func (n *fakeBookingNotifier) getLastPayload() any {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.lastPayload
+}
+
+// fakeDisplayNameLookup satisfies DisplayNameLookup, returning a configured
+// name or a configured error.
+type fakeDisplayNameLookup struct {
+	name string
+	err  error
+}
+
+func (f *fakeDisplayNameLookup) DisplayName(_ context.Context, _ uuid.UUID) (string, error) {
+	return f.name, f.err
 }
 
 // noopSlogHandler discards all log records.
@@ -192,7 +233,7 @@ func TestConfirm_HappyPath_EnqueuesCreateCoachDM(t *testing.T) {
 		},
 	}
 
-	svc := NewService(repo, &fakeBookingNotifier{}, newTestSlogger(), enqueuer, nil)
+	svc := NewService(repo, &fakeBookingNotifier{}, newTestSlogger(), enqueuer, nil, nil)
 
 	resp, err := svc.Confirm(context.Background(), bob, bookingID)
 	must.NoError(err)
@@ -226,7 +267,7 @@ func TestConfirm_NotProvider_ReturnsForbidden(t *testing.T) {
 	}
 	enqueuer := &fakeOutboxEnqueuer{}
 
-	svc := NewService(repo, &fakeBookingNotifier{}, newTestSlogger(), enqueuer, nil)
+	svc := NewService(repo, &fakeBookingNotifier{}, newTestSlogger(), enqueuer, nil, nil)
 
 	_, err := svc.Confirm(context.Background(), alice /* caller = client, not provider */, bookingID)
 	require.ErrorIs(t, err, ErrForbidden)
@@ -249,7 +290,7 @@ func TestConfirm_AlreadyConfirmed_ReturnsInvalidTransition(t *testing.T) {
 		},
 	}
 
-	svc := NewService(repo, &fakeBookingNotifier{}, newTestSlogger(), &fakeOutboxEnqueuer{}, nil)
+	svc := NewService(repo, &fakeBookingNotifier{}, newTestSlogger(), &fakeOutboxEnqueuer{}, nil, nil)
 	_, err := svc.Confirm(context.Background(), bob, bookingID)
 	require.ErrorIs(t, err, ErrInvalidTransition)
 }
@@ -278,7 +319,7 @@ func TestConfirm_NilEnqueuer_FallbackSucceeds(t *testing.T) {
 	}
 
 	// Pass nil enqueuer and nil db — service must not panic.
-	svc := NewService(repo, &fakeBookingNotifier{}, newTestSlogger(), nil, nil)
+	svc := NewService(repo, &fakeBookingNotifier{}, newTestSlogger(), nil, nil, nil)
 
 	_, err := svc.Confirm(context.Background(), bob, bookingID)
 	require.NoError(t, err, "nil enqueuer/db guard must not panic and must succeed")
@@ -315,7 +356,7 @@ func TestCancel_WasConfirmed_EnqueuesArchive(t *testing.T) {
 		},
 	}
 
-	svc := NewService(repo, &fakeBookingNotifier{}, newTestSlogger(), enqueuer, nil)
+	svc := NewService(repo, &fakeBookingNotifier{}, newTestSlogger(), enqueuer, nil, nil)
 
 	_, err := svc.Cancel(context.Background(), alice, bookingID)
 	must.NoError(err)
@@ -348,7 +389,7 @@ func TestCancel_WasPending_SkipsArchive(t *testing.T) {
 		},
 	}
 
-	svc := NewService(repo, &fakeBookingNotifier{}, newTestSlogger(), enqueuer, nil)
+	svc := NewService(repo, &fakeBookingNotifier{}, newTestSlogger(), enqueuer, nil, nil)
 
 	_, err := svc.Cancel(context.Background(), alice, bookingID)
 	require.NoError(t, err)
@@ -374,11 +415,223 @@ func TestCancel_AlreadyCancelled_ReturnsInvalidTransition(t *testing.T) {
 		},
 	}
 
-	svc := NewService(repo, &fakeBookingNotifier{}, newTestSlogger(), &fakeOutboxEnqueuer{}, nil)
+	svc := NewService(repo, &fakeBookingNotifier{}, newTestSlogger(), &fakeOutboxEnqueuer{}, nil, nil)
 
 	_, err := svc.Cancel(context.Background(), alice, bookingID)
 	require.ErrorIs(t, err, ErrInvalidTransition)
 	assert.False(t, calledCancelTx, "CancelTx must not be called when transition is invalid")
+}
+
+// --- CreateFeedback tests ----------------------------------------------------
+
+// TestCreateFeedback_HappyPath verifies the client of a completed booking can
+// leave feedback and the response carries the persisted fields.
+func TestCreateFeedback_HappyPath(t *testing.T) {
+	is := assert.New(t)
+	must := require.New(t)
+
+	bookingID := uuid.New()
+	alice := uuid.New() // client
+	bob := uuid.New()   // provider
+
+	var captured *SessionFeedback
+	repo := &fakeBookingRepo{
+		getByIDFn: func(_ context.Context, id uuid.UUID) (*Booking, error) {
+			return buildBooking(id, alice, bob, domain.BookingCompleted, nil), nil
+		},
+		createFeedbackFn: func(_ context.Context, f *SessionFeedback) error {
+			captured = f
+			return nil
+		},
+	}
+
+	svc := NewService(repo, &fakeBookingNotifier{}, newTestSlogger(), &fakeOutboxEnqueuer{}, nil, nil)
+
+	resp, err := svc.CreateFeedback(context.Background(), alice, bookingID, CreateFeedbackRequest{Rating: 5, Comment: "great"})
+	must.NoError(err)
+	must.NotNil(captured)
+	is.Equal(bob, captured.CoachID)
+	is.Equal(alice, captured.ClientID)
+	is.Equal(int16(5), captured.Rating)
+	is.Equal(bookingID.String(), resp.BookingID)
+	is.Equal(5, resp.Rating)
+	must.NotNil(resp.Comment)
+	is.Equal("great", *resp.Comment)
+}
+
+// TestCreateFeedback_NonParticipant returns ErrBookingNotFound (404 hides existence).
+func TestCreateFeedback_NonParticipant(t *testing.T) {
+	bookingID := uuid.New()
+	alice := uuid.New()
+	bob := uuid.New()
+	stranger := uuid.New()
+
+	repo := &fakeBookingRepo{
+		getByIDFn: func(_ context.Context, id uuid.UUID) (*Booking, error) {
+			return buildBooking(id, alice, bob, domain.BookingCompleted, nil), nil
+		},
+	}
+	svc := NewService(repo, &fakeBookingNotifier{}, newTestSlogger(), &fakeOutboxEnqueuer{}, nil, nil)
+
+	_, err := svc.CreateFeedback(context.Background(), stranger, bookingID, CreateFeedbackRequest{Rating: 5})
+	require.ErrorIs(t, err, ErrBookingNotFound)
+}
+
+// TestCreateFeedback_ProviderNotClient returns ErrNotClient (403).
+func TestCreateFeedback_ProviderNotClient(t *testing.T) {
+	bookingID := uuid.New()
+	alice := uuid.New()
+	bob := uuid.New()
+
+	repo := &fakeBookingRepo{
+		getByIDFn: func(_ context.Context, id uuid.UUID) (*Booking, error) {
+			return buildBooking(id, alice, bob, domain.BookingCompleted, nil), nil
+		},
+	}
+	svc := NewService(repo, &fakeBookingNotifier{}, newTestSlogger(), &fakeOutboxEnqueuer{}, nil, nil)
+
+	_, err := svc.CreateFeedback(context.Background(), bob /* provider */, bookingID, CreateFeedbackRequest{Rating: 4})
+	require.ErrorIs(t, err, ErrNotClient)
+}
+
+// TestCreateFeedback_NotCompleted returns ErrInvalidTransition (409).
+func TestCreateFeedback_NotCompleted(t *testing.T) {
+	bookingID := uuid.New()
+	alice := uuid.New()
+	bob := uuid.New()
+
+	repo := &fakeBookingRepo{
+		getByIDFn: func(_ context.Context, id uuid.UUID) (*Booking, error) {
+			return buildBooking(id, alice, bob, domain.BookingConfirmed, nil), nil
+		},
+	}
+	svc := NewService(repo, &fakeBookingNotifier{}, newTestSlogger(), &fakeOutboxEnqueuer{}, nil, nil)
+
+	_, err := svc.CreateFeedback(context.Background(), alice, bookingID, CreateFeedbackRequest{Rating: 4})
+	require.ErrorIs(t, err, ErrInvalidTransition)
+}
+
+// TestCreateFeedback_AlreadyRated bubbles the repo's ErrAlreadyRated (409).
+func TestCreateFeedback_AlreadyRated(t *testing.T) {
+	bookingID := uuid.New()
+	alice := uuid.New()
+	bob := uuid.New()
+
+	repo := &fakeBookingRepo{
+		getByIDFn: func(_ context.Context, id uuid.UUID) (*Booking, error) {
+			return buildBooking(id, alice, bob, domain.BookingCompleted, nil), nil
+		},
+		createFeedbackFn: func(_ context.Context, _ *SessionFeedback) error {
+			return ErrAlreadyRated
+		},
+	}
+	svc := NewService(repo, &fakeBookingNotifier{}, newTestSlogger(), &fakeOutboxEnqueuer{}, nil, nil)
+
+	_, err := svc.CreateFeedback(context.Background(), alice, bookingID, CreateFeedbackRequest{Rating: 3})
+	require.ErrorIs(t, err, ErrAlreadyRated)
+}
+
+// --- CreateBooking scheduled_at (3a) tests -----------------------------------
+
+// TestCreateBooking_ScheduledAt covers unparseable → 422, valid → set, nil → unset.
+func TestCreateBooking_ScheduledAt(t *testing.T) {
+	alice := uuid.New()
+	bob := uuid.New()
+
+	newSvc := func() *Service {
+		repo := &fakeBookingRepo{
+			getByIDFn: func(_ context.Context, id uuid.UUID) (*Booking, error) {
+				return buildBooking(id, alice, bob, domain.BookingPending, nil), nil
+			},
+		}
+		// CoachExists must return true for the coach kind path.
+		return NewService(&coachOKRepo{fakeBookingRepo: repo}, &fakeBookingNotifier{}, newTestSlogger(), &fakeOutboxEnqueuer{}, nil, nil)
+	}
+
+	base := CreateBookingRequest{Kind: string(domain.BookingCoachOnline), ProviderID: bob.String()}
+
+	// Unparseable → 422 sentinel.
+	bad := base
+	badTime := "not-a-date"
+	bad.ScheduledAt = &badTime
+	_, err := newSvc().CreateBooking(context.Background(), alice, bad)
+	require.ErrorIs(t, err, ErrInvalidScheduledAt)
+
+	// Valid RFC3339 → success.
+	ok := base
+	goodTime := "2026-07-16T10:00:00Z"
+	ok.ScheduledAt = &goodTime
+	resp, err := newSvc().CreateBooking(context.Background(), alice, ok)
+	require.NoError(t, err)
+	assert.NotNil(t, resp.ScheduledAt)
+
+	// nil → success, unset.
+	none := base
+	none.ScheduledAt = nil
+	resp, err = newSvc().CreateBooking(context.Background(), alice, none)
+	require.NoError(t, err)
+	assert.Nil(t, resp.ScheduledAt)
+}
+
+// coachOKRepo wraps fakeBookingRepo so CoachExists returns true.
+type coachOKRepo struct{ *fakeBookingRepo }
+
+func (r *coachOKRepo) CoachExists(_ context.Context, _ uuid.UUID) (bool, error) { return true, nil }
+
+// --- CreateBooking C2 (display_name / booking_kind) tests --------------------
+
+// TestCreateBooking_NotifyPayloadHasBookingKindAndDisplayName verifies the
+// notify payload sent to the provider uses "booking_kind" (not "kind") and
+// carries the client's display name.
+func TestCreateBooking_NotifyPayloadHasBookingKindAndDisplayName(t *testing.T) {
+	alice := uuid.New()
+	bob := uuid.New()
+
+	repo := &fakeBookingRepo{
+		getByIDFn: func(_ context.Context, id uuid.UUID) (*Booking, error) {
+			return buildBooking(id, alice, bob, domain.BookingPending, nil), nil
+		},
+	}
+	notifier := &fakeBookingNotifier{}
+	svc := NewService(&coachOKRepo{fakeBookingRepo: repo}, notifier, newTestSlogger(), &fakeOutboxEnqueuer{}, nil, &fakeDisplayNameLookup{name: "Priya"})
+
+	_, err := svc.CreateBooking(context.Background(), alice, CreateBookingRequest{Kind: string(domain.BookingCoachOnline), ProviderID: bob.String()})
+	require.NoError(t, err)
+
+	// Allow the detached notify goroutine to settle.
+	time.Sleep(50 * time.Millisecond)
+
+	payload, ok := notifier.getLastPayload().(map[string]any)
+	require.True(t, ok)
+	assert.Contains(t, payload, "booking_kind")
+	assert.NotContains(t, payload, "kind", "payload must not use the reserved notification-kind key")
+	assert.Equal(t, "Priya", payload["display_name"])
+}
+
+// TestCreateBooking_NotifyPayload_NameLookupFails_NoDisplayNameKey verifies a
+// display-name lookup failure never fails the request and never adds an
+// empty display_name key.
+func TestCreateBooking_NotifyPayload_NameLookupFails_NoDisplayNameKey(t *testing.T) {
+	alice := uuid.New()
+	bob := uuid.New()
+
+	repo := &fakeBookingRepo{
+		getByIDFn: func(_ context.Context, id uuid.UUID) (*Booking, error) {
+			return buildBooking(id, alice, bob, domain.BookingPending, nil), nil
+		},
+	}
+	notifier := &fakeBookingNotifier{}
+	svc := NewService(&coachOKRepo{fakeBookingRepo: repo}, notifier, newTestSlogger(), &fakeOutboxEnqueuer{}, nil, &fakeDisplayNameLookup{err: errors.New("db down")})
+
+	_, err := svc.CreateBooking(context.Background(), alice, CreateBookingRequest{Kind: string(domain.BookingCoachOnline), ProviderID: bob.String()})
+	require.NoError(t, err, "name-lookup failure must never fail the booking request")
+
+	time.Sleep(50 * time.Millisecond)
+
+	payload, ok := notifier.getLastPayload().(map[string]any)
+	require.True(t, ok)
+	_, hasDisplayName := payload["display_name"]
+	assert.False(t, hasDisplayName, "a failed name lookup must not add a display_name key")
 }
 
 // --- Complete tests ----------------------------------------------------------
@@ -407,7 +660,7 @@ func TestComplete_EmitsNoEvent(t *testing.T) {
 		},
 	}
 
-	svc := NewService(repo, &fakeBookingNotifier{}, newTestSlogger(), enqueuer, nil)
+	svc := NewService(repo, &fakeBookingNotifier{}, newTestSlogger(), enqueuer, nil, nil)
 
 	_, err := svc.Complete(context.Background(), bob, bookingID)
 	require.NoError(t, err)

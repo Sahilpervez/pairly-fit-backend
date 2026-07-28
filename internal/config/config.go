@@ -73,6 +73,11 @@ type Config struct {
 		Provider   string
 		HMACSecret string
 	}
+	Subscription struct {
+		WebhookSecret          string            // SUBSCRIPTION_WEBHOOK_SECRET — NOT boot-required; empty ⇒ webhook 503s.
+		RevenueCatAuthHeader   string            // REVENUECAT_AUTH_HEADER — NOT boot-required; empty ⇒ /subscriptions/webhook/revenuecat 503s.
+		RevenueCatProductTiers map[string]string // REVENUECAT_PRODUCT_TIERS — product_id -> tier ("plus"/"gold"). Ships empty; unmapped product_id ⇒ 200 + Warn.
+	}
 	SMTP struct {
 		Host string
 		Port string
@@ -226,6 +231,10 @@ func Load() (*Config, error) {
 	cfg.FaceScan.Provider = getEnv("FACE_SCAN_PROVIDER", "stub")
 	cfg.FaceScan.HMACSecret = getEnv("FACE_SCAN_HMAC_SECRET", "")
 
+	cfg.Subscription.WebhookSecret = getEnv("SUBSCRIPTION_WEBHOOK_SECRET", "")
+	cfg.Subscription.RevenueCatAuthHeader = getEnv("REVENUECAT_AUTH_HEADER", "")
+	cfg.Subscription.RevenueCatProductTiers = parseProductTierMap(getEnv("REVENUECAT_PRODUCT_TIERS", ""))
+
 	cfg.AutoApproveUpgrades = getBoolEnv("AUTO_APPROVE_UPGRADES", false)
 	cfg.FreeSwipesPerDay = getIntEnv("FREE_SWIPES_PER_DAY", 20)
 	cfg.FreeSuperlikesPerDay = getIntEnv("FREE_SUPERLIKES_PER_DAY", 1)
@@ -322,4 +331,22 @@ func getIntEnv(key string, fallback int) int {
 		return fallback
 	}
 	return i
+}
+
+// parseProductTierMap parses "product_id:tier,product_id2:tier2" into a map.
+// Malformed pairs (missing ":", empty key, or empty value) are silently
+// skipped — an unmapped-by-typo product_id degrades to the existing
+// "unmapped ⇒ 200 + Warn" behavior rather than failing boot.
+func parseProductTierMap(s string) map[string]string {
+	m := map[string]string{}
+	if s == "" {
+		return m
+	}
+	for _, pair := range strings.Split(s, ",") {
+		parts := strings.SplitN(strings.TrimSpace(pair), ":", 2)
+		if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
+			m[parts[0]] = parts[1]
+		}
+	}
+	return m
 }

@@ -38,19 +38,20 @@ import (
 	"github.com/pairly/fit-backend/internal/auth"
 	"github.com/pairly/fit-backend/internal/booking"
 	"github.com/pairly/fit-backend/internal/chatadmin"
-	"github.com/pairly/fit-backend/internal/email"
-	"github.com/pairly/fit-backend/internal/outbox"
 	"github.com/pairly/fit-backend/internal/coach"
 	"github.com/pairly/fit-backend/internal/config"
 	"github.com/pairly/fit-backend/internal/discovery"
-	"github.com/pairly/fit-backend/internal/platform/cache"
 	"github.com/pairly/fit-backend/internal/domain"
+	"github.com/pairly/fit-backend/internal/email"
 	"github.com/pairly/fit-backend/internal/event"
 	"github.com/pairly/fit-backend/internal/match"
 	"github.com/pairly/fit-backend/internal/middleware"
 	"github.com/pairly/fit-backend/internal/moderation"
 	"github.com/pairly/fit-backend/internal/notification"
 	"github.com/pairly/fit-backend/internal/nutritionist"
+	"github.com/pairly/fit-backend/internal/outbox"
+	"github.com/pairly/fit-backend/internal/platform/authstatus"
+	"github.com/pairly/fit-backend/internal/platform/cache"
 	"github.com/pairly/fit-backend/internal/platform/db"
 	"github.com/pairly/fit-backend/internal/platform/logger"
 	"github.com/pairly/fit-backend/internal/push"
@@ -76,6 +77,13 @@ func main() {
 
 	slogger := logger.New(cfg.Log.Level, cfg.App.Env)
 	slog.SetDefault(slogger)
+
+	if cfg.Subscription.WebhookSecret == "" {
+		slogger.Warn("SUBSCRIPTION_WEBHOOK_SECRET not set — POST /subscriptions/webhook is disabled (503) until configured")
+	}
+	if cfg.Subscription.RevenueCatAuthHeader == "" {
+		slogger.Warn("REVENUECAT_AUTH_HEADER not set — POST /subscriptions/webhook/revenuecat is disabled (503) until configured")
+	}
 
 	database, err := db.New(cfg.DB.URL, slogger)
 	if err != nil {
@@ -148,6 +156,20 @@ func main() {
 		os.Exit(1)
 	}
 
+	// A2: account-revocation checker, shared by RequireAuth (read), user.Service
+	// (invalidate on self-delete), and admin.Service (invalidate on ban/unban/
+	// delete). One *authstatus.Checker instance satisfies all three consumer
+	// interfaces structurally — no adapter struct. See docs/phase9-design.md §9.A/A2.
+	authStatusLookup := func(ctx context.Context, userID uuid.UUID) (bool, error) {
+		var active bool
+		err := database.WithContext(ctx).Raw(
+			`SELECT EXISTS(SELECT 1 FROM users WHERE id = ? AND deleted_at IS NULL AND is_banned = false)`,
+			userID,
+		).Scan(&active).Error
+		return active, err
+	}
+	authChecker := authstatus.NewChecker(cacheClient, authStatusLookup, slogger)
+
 	var faceVerif auth.Verifier = &auth.StubVerifier{}
 
 	// Repositories
@@ -170,19 +192,20 @@ func main() {
 	notifSvc := notification.NewService(notificationRepo, pusher, supabaseClient, idCache, cacheClient, cfg, slogger)
 
 	// Cross-domain adapters
-	matchNotifier := &matchNotifierAdapter{notif: notifSvc, log: slogger}
+	matchNotifier := &matchNotifierAdapter{notif: notifSvc, userRepo: userRepo, log: slogger}
 	upgradeUsers := &upgradeUserAdapter{inner: authRepo}
 	upgradeCoach := &upgradeCoachAdapter{inner: coachRepo}
 	upgradeNut := &upgradeNutAdapter{inner: nutritionistRepo}
 	coachUsers := &coachUserAdapter{inner: userRepo}
+	coachRatings := &coachRatingAdapter{inner: bookingRepo}
 	nutritionistUsers := &nutritionistUserAdapter{inner: userRepo}
 
 	// Services
 	matchSvc := match.NewService(matchRepo, outboxSvc, database)
-	coachSvc := coach.NewService(coachRepo, coachUsers, slogger, cacheClient, cfg.Cache.CatalogTTL)
+	coachSvc := coach.NewService(coachRepo, coachUsers, coachRatings, slogger, cacheClient, cfg.Cache.CatalogTTL, coachRepo)
 	moderationSvc := moderation.NewService(moderationRepo)
 	authSvc := auth.NewService(authRepo, jwt, supabaseJWT, cfg, faceVerif, emailer, fbVerif, outboxSvc, database, cacheClient)
-	userSvc := user.NewService(userRepo, blob, cfg, outboxSvc, cacheClient)
+	userSvc := user.NewService(userRepo, blob, cfg, outboxSvc, cacheClient, authChecker)
 	eventSvc := event.NewService(eventRepo, cfg.QR.HMACSecret)
 	qrSvc := qr.NewService(qrRepo, cfg.QR.HMACSecret)
 	subscriptionSvc := subscription.NewService(subscriptionRepo, cfg, slogger, cacheClient)
@@ -193,10 +216,18 @@ func main() {
 		discoveryUsers, matchNotifier, outboxSvc, cfg, cacheClient,
 	)
 	chatadminSvc := chatadmin.NewService(supabaseClient, slogger)
-	bookingSvc := booking.NewService(bookingRepo, notifSvc, slogger, outboxSvc, database)
+	bookingNames := &bookingUserAdapter{inner: userRepo}
+	bookingSvc := booking.NewService(bookingRepo, notifSvc, slogger, outboxSvc, database, bookingNames)
 	nutritionistSvc := nutritionist.NewService(nutritionistRepo, nutritionistUsers, bookingRepo, slogger, cacheClient, cfg.Cache.CatalogTTL)
 	upgradeSvc := upgrade.NewService(upgradeRepo, upgradeUsers, upgradeCoach, upgradeNut, cfg, notifSvc, slogger)
-	adminSvc := admin.NewService(adminRepo, outboxSvc)
+	adminSvc := admin.NewService(adminRepo, outboxSvc, authChecker)
+
+	// A3: wire account-deletion → marketplace catalog-cache invalidation. Done
+	// here (not in the constructors) because userSvc is built before
+	// nutritionistSvc; the adapter fans out to both catalog caches.
+	catalogInv := catalogInvalidatorAdapter{coach: coachSvc, nutritionist: nutritionistSvc}
+	userSvc.SetCatalogInvalidator(catalogInv)
+	adminSvc.SetCatalogInvalidator(catalogInv)
 
 	// Handlers
 	authH := auth.NewHandler(authSvc)
@@ -210,7 +241,7 @@ func main() {
 	moderationH := moderation.NewHandler(moderationSvc)
 	notificationH := notification.NewHandler(notifSvc, []byte(cfg.Supabase.WebhookSecret))
 	chatadminH := chatadmin.NewHandler(chatadminSvc)
-	subscriptionH := subscription.NewHandler(subscriptionSvc)
+	subscriptionH := subscription.NewHandler(subscriptionSvc, cfg.Subscription.WebhookSecret, cfg.Subscription.RevenueCatAuthHeader)
 	bookingH := booking.NewHandler(bookingSvc)
 	nutritionistH := nutritionist.NewHandler(nutritionistSvc)
 	adminH := admin.NewHandler(adminSvc)
@@ -224,7 +255,7 @@ func main() {
 
 	authRL := middleware.AuthRateLimit(cacheClient, cfg.RateLimit.IPLimit, cfg.RateLimit.IPWindow)
 	srv.RegisterV1Routes(func(rg *gin.RouterGroup) {
-		wireRoutes(rg, jwt, authRL, authH, userH, discoveryH, matchH, eventH, qrH, upgradeH, coachH, moderationH, notificationH, chatadminH, subscriptionH, bookingH, nutritionistH, adminH)
+		wireRoutes(rg, jwt, authChecker, authRL, authH, userH, discoveryH, matchH, eventH, qrH, upgradeH, coachH, moderationH, notificationH, chatadminH, subscriptionH, bookingH, nutritionistH, adminH)
 	})
 
 	srv.RegisterPublicWellKnown(func(rg *gin.RouterGroup) {
@@ -258,6 +289,7 @@ func main() {
 func wireRoutes(
 	rg *gin.RouterGroup,
 	jwt *auth.JWTService,
+	authChecker *authstatus.Checker,
 	authRL gin.HandlerFunc,
 	authH *auth.Handler,
 	userH *user.Handler,
@@ -287,7 +319,7 @@ func wireRoutes(
 	notificationH.RegisterWebhook(webhookPublic)
 
 	// Authenticated surface — valid JWT required.
-	authed := rg.Group("", middleware.RequireAuth(jwt))
+	authed := rg.Group("", middleware.RequireAuth(jwt, authChecker))
 	admin := authed.Group("/admin", middleware.RequireRole(domain.RoleAdmin))
 
 	authH.RegisterAuthed(authed)
@@ -421,10 +453,13 @@ func (a *discoveryQuotaAdapter) TryConsumeQuota(
 // matchNotifierAdapter satisfies discovery.MatchNotifier by persisting a
 // notification (and best-effort push) for both matched users via the
 // notification service. The match record itself is created inside
-// discovery.Service.Swipe via the DiscoveryRepository.
+// discovery.Service.Swipe via the DiscoveryRepository. userRepo is used for
+// a best-effort display-name lookup for the C2 push body — see
+// docs/phase9-c-spec.md §2 D2.
 type matchNotifierAdapter struct {
-	notif *notification.Service
-	log   *slog.Logger
+	notif    *notification.Service
+	userRepo *user.PGRepository
+	log      *slog.Logger
 }
 
 func (a *matchNotifierAdapter) NotifyMatch(ctx context.Context, userAID, userBID, matchID uuid.UUID) error {
@@ -433,10 +468,14 @@ func (a *matchNotifierAdapter) NotifyMatch(ctx context.Context, userAID, userBID
 		if uid == userBID {
 			other = userAID
 		}
-		if err := a.notif.Notify(ctx, uid, string(domain.NotifMatch), map[string]any{
-			"match_id": matchID,
-			"user_id":  other,
-		}); err != nil {
+		payload := map[string]any{
+			"match_id":      matchID,
+			"other_user_id": other, // C2: renamed from "user_id" to match the mobile contract table — see §2 D2
+		}
+		if p, err := a.userRepo.GetProfile(ctx, other); err == nil && p.DisplayName != nil {
+			payload["display_name"] = *p.DisplayName
+		}
+		if err := a.notif.Notify(ctx, uid, string(domain.NotifMatch), payload); err != nil {
 			a.log.Error("match notify failed", "user_id", uid, "match_id", matchID, "error", err)
 		}
 	}
@@ -486,6 +525,23 @@ func (a *upgradeNutAdapter) UpsertProfile(ctx context.Context, p *upgrade.Nutrit
 	})
 }
 
+// bookingUserAdapter satisfies booking.DisplayNameLookup by wrapping
+// user.PGRepository.GetProfile. An adapter (not structural satisfaction) is
+// required because GetProfile returns *user.Profile, not (string, error) —
+// see docs/phase9-c-spec.md §2 D3.
+type bookingUserAdapter struct{ inner *user.PGRepository }
+
+func (a *bookingUserAdapter) DisplayName(ctx context.Context, userID uuid.UUID) (string, error) {
+	p, err := a.inner.GetProfile(ctx, userID)
+	if err != nil {
+		return "", err
+	}
+	if p.DisplayName == nil {
+		return "", nil
+	}
+	return *p.DisplayName, nil
+}
+
 // coachUserAdapter satisfies coach.UserRepository by projecting a
 // user.Profile into coach.UserInfo.
 type coachUserAdapter struct{ inner *user.PGRepository }
@@ -503,6 +559,22 @@ func (a *coachUserAdapter) FindByID(ctx context.Context, id uuid.UUID) (coach.Us
 		info.City = *p.City
 	}
 	return info, nil
+}
+
+// coachRatingAdapter satisfies coach.RatingSource by mapping booking.RatingAgg
+// into coach.RatingAgg. Booking owns the session_feedback aggregate query.
+type coachRatingAdapter struct{ inner *booking.PGRepository }
+
+func (a *coachRatingAdapter) RatingsForCoaches(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]coach.RatingAgg, error) {
+	src, err := a.inner.RatingsForCoaches(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]coach.RatingAgg, len(src))
+	for id, agg := range src {
+		out[id] = coach.RatingAgg{Avg: agg.Avg, Count: agg.Count}
+	}
+	return out, nil
 }
 
 // nutritionistUserAdapter satisfies nutritionist.UserRepository by projecting a
@@ -535,4 +607,20 @@ func (a *nutritionistUserAdapter) FindByID(ctx context.Context, id uuid.UUID) (n
 		}
 	}
 	return info, nil
+}
+
+// catalogInvalidatorAdapter satisfies user.CatalogInvalidator and
+// admin.CatalogInvalidator, fanning an account-deletion out to both marketplace
+// catalog-list caches (Phase 9 A3). Cross-domain wiring lives here per rule #1;
+// injected via SetCatalogInvalidator because userSvc is constructed before
+// nutritionistSvc. Best-effort — each Del is already fail-open in the service.
+type catalogInvalidatorAdapter struct {
+	coach        *coach.Service
+	nutritionist *nutritionist.Service
+}
+
+func (a catalogInvalidatorAdapter) InvalidateCatalogs(ctx context.Context) error {
+	_ = a.coach.InvalidateCatalogCache(ctx)
+	_ = a.nutritionist.InvalidateCatalogCache(ctx)
+	return nil
 }

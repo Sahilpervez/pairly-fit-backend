@@ -126,7 +126,27 @@ func (r *PGRepository) DeleteUser(
 			return fmt.Errorf("soft-deleting user (admin): %w", err)
 		}
 
-		// 2. Revoke active refresh tokens.
+		// 2. Purge personal-data child rows (A3) — duplicated from
+		// user.PGRepository.DeleteAccount; admin-initiated deletion gets the
+		// same data-retention treatment as self-serve deletion. See
+		// docs/phase9-a-spec.md §2 D3 for why this isn't shared code (rule #1).
+		if err := tx.Exec(`DELETE FROM photos WHERE user_id = ?`, targetID).Error; err != nil {
+			return fmt.Errorf("purging photos (admin): %w", err)
+		}
+		if err := tx.Exec(`DELETE FROM user_interests WHERE user_id = ?`, targetID).Error; err != nil {
+			return fmt.Errorf("purging user_interests (admin): %w", err)
+		}
+		if err := tx.Exec(`DELETE FROM workout_timings WHERE user_id = ?`, targetID).Error; err != nil {
+			return fmt.Errorf("purging workout_timings (admin): %w", err)
+		}
+		if err := tx.Exec(`DELETE FROM push_tokens WHERE user_id = ?`, targetID).Error; err != nil {
+			return fmt.Errorf("purging push_tokens (admin): %w", err)
+		}
+		if err := tx.Exec(`DELETE FROM profiles WHERE user_id = ?`, targetID).Error; err != nil {
+			return fmt.Errorf("purging profiles (admin): %w", err)
+		}
+
+		// 3. Revoke active refresh tokens.
 		if err := tx.Exec(`
             UPDATE refresh_tokens
             SET revoked_at = NOW()
@@ -135,7 +155,7 @@ func (r *PGRepository) DeleteUser(
 			return fmt.Errorf("revoking refresh tokens (admin delete): %w", err)
 		}
 
-		// 3. Audit log — uses the existing audit_logs table from migration 000011.
+		// 4. Audit log — uses the existing audit_logs table from migration 000011.
 		if err := tx.Exec(`
             INSERT INTO audit_logs (actor_id, action, target_type, target_id, meta)
             VALUES (?, 'admin.delete_user', 'user', ?, jsonb_build_object('reason', ?::text))
@@ -143,7 +163,7 @@ func (r *PGRepository) DeleteUser(
 			return fmt.Errorf("writing audit log: %w", err)
 		}
 
-		// 4. Outbox event (stub in B1; B2 wires the real dispatcher).
+		// 5. Outbox event (stub in B1; B2 wires the real dispatcher).
 		// Pass tx so the INSERT into supabase_outbox is atomic with this txn.
 		if err := enqueuer.Enqueue(ctx, tx, "user.delete", targetID, map[string]any{
 			"user_id": targetID,

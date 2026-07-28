@@ -39,12 +39,28 @@ type DietPlanRef struct {
 	IsPublished    bool
 }
 
+// SessionFeedback maps to the session_feedback table (migration 000020).
+type SessionFeedback struct {
+	BookingID uuid.UUID `gorm:"column:booking_id;primary_key"`
+	CoachID   uuid.UUID `gorm:"column:coach_id;not null"`
+	ClientID  uuid.UUID `gorm:"column:client_id;not null"`
+	Rating    int16     `gorm:"column:rating;not null"`
+	Comment   *string   `gorm:"column:comment"`
+	CreatedAt time.Time `gorm:"column:created_at;not null;default:now()"`
+}
+
+// TableName returns the session_feedback table name.
+func (SessionFeedback) TableName() string { return "session_feedback" }
+
 // Domain sentinels.
 var (
-	ErrBookingNotFound   = errors.New("booking not found")
-	ErrForbidden         = errors.New("forbidden")
-	ErrInvalidTransition = errors.New("invalid status transition")
-	ErrInvalidProvider   = errors.New("invalid provider")
-	ErrPlanNotFound      = errors.New("diet plan not found")
-	ErrNotOnlineKind     = errors.New("booking is not an online session")
+	ErrBookingNotFound    = errors.New("booking not found")
+	ErrForbidden          = errors.New("forbidden")
+	ErrInvalidTransition  = errors.New("invalid status transition")
+	ErrInvalidProvider    = errors.New("invalid provider")
+	ErrPlanNotFound       = errors.New("diet plan not found")
+	ErrNotOnlineKind      = errors.New("booking is not an online session")
+	ErrNotClient          = errors.New("only the client can leave feedback")
+	ErrAlreadyRated       = errors.New("booking already has feedback")
+	ErrInvalidScheduledAt = errors.New("scheduled_at must be RFC3339")
 )

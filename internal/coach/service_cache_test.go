@@ -21,7 +21,7 @@ type countingCoachRepo struct {
 	upsertCalled     bool
 }
 
-func (r *countingCoachRepo) ListCoaches(_ context.Context, _, _ string, _ *int) ([]CoachProfileWithUser, error) {
+func (r *countingCoachRepo) ListCoaches(_ context.Context, _, _ string, _ *int, _, _ int) ([]CoachProfileWithUser, error) {
 	r.listCoachesCalls++
 	return []CoachProfileWithUser{
 		{CoachProfile: CoachProfile{UserID: uuid.New(), IsActive: true}},
@@ -52,9 +52,31 @@ func (r *stubCoachUserRepo) FindByID(_ context.Context, _ uuid.UUID) (UserInfo, 
 	return UserInfo{}, nil
 }
 
+// stubRatingSource returns a configurable ratings map (empty by default) and error.
+type stubRatingSource struct {
+	ratings map[uuid.UUID]RatingAgg
+	err     error
+}
+
+func (r *stubRatingSource) RatingsForCoaches(_ context.Context, _ []uuid.UUID) (map[uuid.UUID]RatingAgg, error) {
+	return r.ratings, r.err
+}
+
+// noopPackageRepo satisfies PackageRepository for tests that never exercise
+// package methods (every test in this file).
+type noopPackageRepo struct{}
+
+func (noopPackageRepo) ListPublished(context.Context, uuid.UUID) ([]CoachPackage, error) { return nil, nil }
+func (noopPackageRepo) ListByCoach(context.Context, uuid.UUID) ([]CoachPackage, error)   { return nil, nil }
+func (noopPackageRepo) CreatePackage(context.Context, *CoachPackage) error               { return nil }
+func (noopPackageRepo) UpdateOwned(context.Context, uuid.UUID, uuid.UUID, map[string]any) (*CoachPackage, error) {
+	return nil, nil
+}
+func (noopPackageRepo) DeleteOwned(context.Context, uuid.UUID, uuid.UUID) error { return nil }
+
 // newCoachSvc constructs a Service with a 5-minute catalog TTL.
 func newCoachSvc(repo Repository, c cache.Cache) *Service {
-	return NewService(repo, &stubCoachUserRepo{}, slog.Default(), c, 5*time.Minute)
+	return NewService(repo, &stubCoachUserRepo{}, &stubRatingSource{}, slog.Default(), c, 5*time.Minute, noopPackageRepo{})
 }
 
 // --- tests -------------------------------------------------------------------
@@ -68,13 +90,13 @@ func TestListCoaches_CacheHit(t *testing.T) {
 
 	ctx := context.Background()
 
-	_, err := svc.ListCoaches(ctx, "", "", nil)
+	_, err := svc.ListCoaches(ctx, "", "", nil, 20, 0)
 	require.NoError(t, err)
 	assert.Equal(t, 1, repo.listCoachesCalls)
 	assert.Equal(t, 1, fc.Sets, "first call must populate cache")
 
 	// Second call — must hit cache.
-	_, err = svc.ListCoaches(ctx, "", "", nil)
+	_, err = svc.ListCoaches(ctx, "", "", nil, 20, 0)
 	require.NoError(t, err)
 	assert.Equal(t, 1, repo.listCoachesCalls, "repo must not be called on cache hit")
 }
@@ -89,14 +111,14 @@ func TestListCoaches_FilteredBypass(t *testing.T) {
 	ctx := context.Background()
 
 	// Filtered call — specialty set.
-	_, err := svc.ListCoaches(ctx, "yoga", "", nil)
+	_, err := svc.ListCoaches(ctx, "yoga", "", nil, 20, 0)
 	require.NoError(t, err)
 	assert.Equal(t, 1, repo.listCoachesCalls)
 	assert.Equal(t, 0, fc.Sets, "filtered requests must never write to cache")
 
 	// Filtered call — sessionMode set.
 	price := 100
-	_, err = svc.ListCoaches(ctx, "", "online", &price)
+	_, err = svc.ListCoaches(ctx, "", "online", &price, 20, 0)
 	require.NoError(t, err)
 	assert.Equal(t, 2, repo.listCoachesCalls)
 	assert.Equal(t, 0, fc.Sets, "filtered requests must never write to cache")
@@ -113,7 +135,7 @@ func TestListCoaches_InvalidatedOnUpdateProfile(t *testing.T) {
 	coachID := uuid.New()
 
 	// Populate the cache.
-	_, err := svc.ListCoaches(ctx, "", "", nil)
+	_, err := svc.ListCoaches(ctx, "", "", nil, 20, 0)
 	require.NoError(t, err)
 	assert.Equal(t, 1, repo.listCoachesCalls)
 
@@ -125,7 +147,7 @@ func TestListCoaches_InvalidatedOnUpdateProfile(t *testing.T) {
 		"UpdateProfile must Del the catalog list cache key")
 
 	// Next ListCoaches must re-query the repo.
-	_, err = svc.ListCoaches(ctx, "", "", nil)
+	_, err = svc.ListCoaches(ctx, "", "", nil, 20, 0)
 	require.NoError(t, err)
 	assert.Equal(t, 2, repo.listCoachesCalls, "repo must be called again after cache invalidation")
 }
@@ -134,9 +156,9 @@ func TestListCoaches_InvalidatedOnUpdateProfile(t *testing.T) {
 // ListCoaches — the service must still return valid data.
 func TestListCoaches_FailOpen(t *testing.T) {
 	repo := &countingCoachRepo{}
-	svc := NewService(repo, &stubCoachUserRepo{}, slog.Default(), &cachetest.ErrCache{}, 5*time.Minute)
+	svc := NewService(repo, &stubCoachUserRepo{}, &stubRatingSource{}, slog.Default(), &cachetest.ErrCache{}, 5*time.Minute, noopPackageRepo{})
 
-	result, err := svc.ListCoaches(context.Background(), "", "", nil)
+	result, err := svc.ListCoaches(context.Background(), "", "", nil, 20, 0)
 	require.NoError(t, err, "cache error must never propagate to caller")
 	assert.NotEmpty(t, result)
 	assert.Equal(t, 1, repo.listCoachesCalls, "repo must be called when cache fails")

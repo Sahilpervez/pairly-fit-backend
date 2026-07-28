@@ -5,21 +5,26 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/pairly/fit-backend/internal/domain"
 	"github.com/pairly/fit-backend/internal/platform/geo"
+	"github.com/pairly/fit-backend/internal/platform/httpx"
 )
 
+// ErrMeetupNotFound/ErrQRExpired/ErrAlreadyVerified are unused by any function
+// in this package today — they exist for the cross-package parity contract
+// with internal/qr's duplicate sentinels (rule #1 forbids importing across
+// domains, so both packages declare their own). Do not remove them.
 var (
-	ErrEventNotFound    = errors.New("event not found")
-	ErrAlreadyJoined    = errors.New("already joined this event")
-	ErrMeetupNotFound  = errors.New("meetup not found")
-	ErrQRExpired       = errors.New("QR code has expired")
-	ErrAlreadyVerified = errors.New("meetup already verified")
+	ErrEventNotFound   = httpx.Coded("event_not_found", fmt.Errorf("%w: event not found", httpx.ErrNotFound))
+	ErrAlreadyJoined   = httpx.Coded("already_joined", fmt.Errorf("%w: already joined this event", httpx.ErrConflict))
+	ErrEventCancelled  = httpx.Coded("event_cancelled", fmt.Errorf("%w: event is cancelled", httpx.ErrConflict))
+	ErrMeetupNotFound  = httpx.Coded("meetup_not_found", fmt.Errorf("%w: meetup not found", httpx.ErrNotFound))
+	ErrQRExpired       = httpx.Coded("qr_expired", fmt.Errorf("%w: QR code has expired", httpx.ErrGone))
+	ErrAlreadyVerified = httpx.Coded("meetup_already_verified", fmt.Errorf("%w: meetup already verified", httpx.ErrConflict))
 )
 
 // Service handles event business logic.
@@ -37,10 +42,10 @@ func NewService(repo EventRepository, qrHMACSecret string) *Service {
 }
 
 // CreateEvent creates a new event hosted by the given user.
-func (s *Service) CreateEvent(ctx context.Context, hostID uuid.UUID, req CreateEventRequest) (*Event, error) {
+func (s *Service) CreateEvent(ctx context.Context, hostID uuid.UUID, req CreateEventRequest) (EventResponse, error) {
 	startsAt, err := time.Parse(time.RFC3339, req.StartsAt)
 	if err != nil {
-		return nil, fmt.Errorf("invalid starts_at format: %w", err)
+		return EventResponse{}, fmt.Errorf("invalid starts_at format: %w", err)
 	}
 
 	var geohashStr *string
@@ -66,21 +71,41 @@ func (s *Service) CreateEvent(ctx context.Context, hostID uuid.UUID, req CreateE
 	}
 
 	if err := s.repo.CreateEvent(ctx, e); err != nil {
-		return nil, err
+		return EventResponse{}, err
 	}
-	return e, nil
+	return s.toEventResponse(e, nil, nil), nil
 }
 
 // ListEvents returns events filtered by sport, kind, location, and time range.
-func (s *Service) ListEvents(ctx context.Context, params ListEventsParams) ([]EventResponse, error) {
+// IsJoined is populated via a single batched repo call keyed on the listed
+// event IDs — never a per-event lookup.
+func (s *Service) ListEvents(ctx context.Context, viewerID uuid.UUID, params ListEventsParams) ([]EventResponse, error) {
 	events, err := s.repo.ListEvents(ctx, params)
 	if err != nil {
 		return nil, err
 	}
 
-	var responses []EventResponse
+	eventIDs := make([]uuid.UUID, len(events))
+	for i, e := range events {
+		eventIDs[i] = e.ID
+	}
+	var joinedSet map[uuid.UUID]bool
+	if len(eventIDs) > 0 {
+		joined, err := s.repo.JoinedEventIDs(ctx, eventIDs, viewerID)
+		if err != nil {
+			return nil, err
+		}
+		joinedSet = make(map[uuid.UUID]bool, len(joined))
+		for _, id := range joined {
+			joinedSet[id] = true
+		}
+	}
+
+	responses := make([]EventResponse, 0, len(events))
 	for _, e := range events {
-		responses = append(responses, s.toEventResponse(&e, params.Lat, params.Lng))
+		resp := s.toEventResponse(&e, params.Lat, params.Lng)
+		resp.IsJoined = joinedSet[e.ID]
+		responses = append(responses, resp)
 	}
 	return responses, nil
 }
@@ -106,16 +131,43 @@ func (s *Service) toEventResponse(e *Event, viewerLat, viewerLng *float64) Event
 	return resp
 }
 
-// GetEvent returns a single event by ID.
-func (s *Service) GetEvent(ctx context.Context, eventID uuid.UUID) (*Event, error) {
+func toMeetupResponse(m *Meetup) MeetupResponse {
+	return MeetupResponse{
+		ID:          m.ID,
+		EventID:     m.EventID,
+		HostID:      m.HostID,
+		AttendeeID:  m.AttendeeID,
+		QRToken:     m.QRToken,
+		QRExpiresAt: m.QRExpiresAt,
+		VerifiedAt:  m.VerifiedAt,
+	}
+}
+
+func toParticipantResponse(r ParticipantRow) ParticipantResponse {
+	displayName := ""
+	if r.DisplayName != nil {
+		displayName = *r.DisplayName
+	}
+	return ParticipantResponse{
+		UserID:      r.UserID,
+		Status:      r.Status,
+		JoinedAt:    r.JoinedAt,
+		DisplayName: displayName,
+		PhotoURL:    r.PhotoURL,
+	}
+}
+
+// GetEvent returns a single event by ID. viewerLat/viewerLng are optional and,
+// when both present, populate DistanceKm on the response.
+func (s *Service) GetEvent(ctx context.Context, eventID uuid.UUID, viewerLat, viewerLng *float64) (EventResponse, error) {
 	e, err := s.repo.GetEvent(ctx, eventID)
 	if err != nil {
-		return nil, err
+		return EventResponse{}, err
 	}
 	if e == nil {
-		return nil, ErrEventNotFound
+		return EventResponse{}, ErrEventNotFound
 	}
-	return e, nil
+	return s.toEventResponse(e, viewerLat, viewerLng), nil
 }
 
 // JoinEvent adds a participant to an event.
@@ -134,6 +186,9 @@ func (s *Service) JoinEvent(ctx context.Context, eventID, userID uuid.UUID) erro
 	}
 	if e == nil {
 		return ErrEventNotFound
+	}
+	if e.Status != string(domain.EventStatusOpen) {
+		return ErrEventCancelled
 	}
 
 	status := string(domain.ParticipantRequested)
@@ -154,19 +209,11 @@ func (s *Service) DeclineParticipant(ctx context.Context, eventID, userID, hostI
 	return s.repo.UpdateParticipantStatus(ctx, eventID, userID, hostID, string(domain.ParticipantDeclined))
 }
 
-// CancelEvent cancels an event (host only).
+// CancelEvent cancels an event (host only). The host check and the status
+// write happen inside one repo round trip (UpdateEventStatus) so they cannot
+// interleave with a concurrent request on the same event.
 func (s *Service) CancelEvent(ctx context.Context, eventID, hostID uuid.UUID) error {
-	e, err := s.repo.GetEvent(ctx, eventID)
-	if err != nil {
-		return err
-	}
-	if e == nil {
-		return ErrEventNotFound
-	}
-	if e.HostID != hostID {
-		return ErrNotHost
-	}
-	return nil
+	return s.repo.UpdateEventStatus(ctx, eventID, hostID, string(domain.EventStatusCancelled))
 }
 
 // CreateMeetup generates a meetup QR token for an attendee.
@@ -180,6 +227,9 @@ func (s *Service) CreateMeetup(ctx context.Context, eventID, hostID, attendeeID 
 	}
 	if e.HostID != hostID {
 		return nil, ErrNotHost
+	}
+	if e.Status != string(domain.EventStatusOpen) {
+		return nil, ErrEventCancelled
 	}
 
 	expiresAt := e.StartsAt.Add(2 * time.Hour)
@@ -197,6 +247,49 @@ func (s *Service) CreateMeetup(ctx context.Context, eventID, hostID, attendeeID 
 		return nil, err
 	}
 	return m, nil
+}
+
+// ListParticipants returns an event's participants. The host sees every
+// status; a non-host sees only accepted participants — this is what powers
+// the attendee-count/avatar-stack UI without exposing pending requests to
+// non-hosts. Returns an empty (never nil) slice when there are no matching
+// rows; the caller (handler) must respond 200, never 404, in that case.
+func (s *Service) ListParticipants(ctx context.Context, eventID, viewerID uuid.UUID) ([]ParticipantResponse, error) {
+	e, err := s.repo.GetEvent(ctx, eventID)
+	if err != nil {
+		return nil, err
+	}
+	if e == nil {
+		return nil, ErrEventNotFound
+	}
+
+	var statuses []string
+	if e.HostID != viewerID {
+		statuses = []string{string(domain.ParticipantAccepted)}
+	}
+
+	rows, err := s.repo.ListParticipants(ctx, eventID, statuses)
+	if err != nil {
+		return nil, err
+	}
+
+	resp := make([]ParticipantResponse, 0, len(rows))
+	for _, r := range rows {
+		resp = append(resp, toParticipantResponse(r))
+	}
+	return resp, nil
+}
+
+// GetMyMeetup returns the caller's own meetup for an event (attendee-scoped).
+func (s *Service) GetMyMeetup(ctx context.Context, eventID, attendeeID uuid.UUID) (MeetupResponse, error) {
+	m, err := s.repo.GetMeetupByEventAndAttendee(ctx, eventID, attendeeID)
+	if err != nil {
+		return MeetupResponse{}, err
+	}
+	if m == nil {
+		return MeetupResponse{}, ErrMeetupNotFound
+	}
+	return toMeetupResponse(m), nil
 }
 
 // generateQRToken creates an HMAC-SHA256 token for a meetup.

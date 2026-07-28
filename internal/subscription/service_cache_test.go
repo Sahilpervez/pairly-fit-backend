@@ -127,7 +127,6 @@ func TestGetMine_InvalidatedOnHandleWebhook(t *testing.T) {
 
 	// Simulate webhook upgrading the user to "plus".
 	_, err = svc.HandleWebhook(ctx, WebhookRequest{
-		Signature:   secret,
 		UserID:      userID.String(),
 		Tier:        "plus",
 		Status:      "active",

@@ -27,6 +27,7 @@ func (h *Handler) Register(rg *gin.RouterGroup) {
 		disc.POST("/swipe", h.swipe)
 		disc.GET("/who-liked-me", h.whoLikedMe)
 		disc.POST("/boost", h.activateBoost)
+		disc.GET("/boost", h.getBoostStatus)
 	}
 }
 
@@ -217,6 +218,36 @@ func (h *Handler) activateBoost(c *gin.Context) {
 		return
 	}
 	httpx.OK(c, gin.H{"status": "boost activated"})
+}
+
+// getBoostStatus returns the caller's own active boost, if any.
+//
+// @Summary Get my active boost status
+// @Description Returns the active boost (kind, expires_at) or 404 when none is active.
+// @Tags discovery
+// @Produce json
+// @Security BearerAuth
+// @Success 200 {object} BoostStatusResponse
+// @Failure 404 {object} httpx.AppError
+// @Router /discovery/boost [get]
+func (h *Handler) getBoostStatus(c *gin.Context) {
+	userIDStr, _ := c.Get("userID")
+	viewerID, err := uuid.Parse(userIDStr.(string))
+	if err != nil {
+		httpx.Unauthorized(c, "invalid user id in token")
+		return
+	}
+
+	boost, err := h.svc.GetBoostStatus(c.Request.Context(), viewerID)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	if boost == nil {
+		httpx.NotFound(c, "no active boost")
+		return
+	}
+	httpx.OK(c, BoostStatusResponse{ID: boost.ID, Kind: boost.Kind, ExpiresAt: boost.ExpiresAt})
 }
 
 func splitCSV(s string) []string {

@@ -14,7 +14,7 @@ type Repository interface {
 	UpsertProfile(ctx context.Context, p *CoachProfile) error
 	SetAvailability(ctx context.Context, coachID uuid.UUID, slots []CoachAvailability) error
 	GetAvailability(ctx context.Context, coachID uuid.UUID) ([]CoachAvailability, error)
-	ListCoaches(ctx context.Context, specialty, sessionMode string, maxPrice *int) ([]CoachProfileWithUser, error)
+	ListCoaches(ctx context.Context, specialty, sessionMode string, maxPrice *int, limit, offset int) ([]CoachProfileWithUser, error)
 }
 
 // PGRepository is the PostgreSQL implementation.
@@ -29,11 +29,14 @@ func NewPGRepository(db *gorm.DB) *PGRepository {
 
 var _ Repository = (*PGRepository)(nil)
 
-// GetProfile retrieves a coach profile by user ID.
+// GetProfile retrieves a coach profile by user ID. Returns (nil, nil) if the
+// coach is soft-deleted (deleted_at IS NOT NULL) — same not-found shape as a
+// genuinely missing row, so callers need no new branch.
 func (r *PGRepository) GetProfile(ctx context.Context, userID uuid.UUID) (*CoachProfile, error) {
 	var p CoachProfile
 	if err := r.db.WithContext(ctx).
 		Where("user_id = ?", userID).
+		Where("EXISTS (SELECT 1 FROM users u WHERE u.id = coach_profiles.user_id AND u.deleted_at IS NULL)").
 		First(&p).Error; err != nil {
 		if err == gorm.ErrRecordNotFound {
 			return nil, nil
@@ -87,10 +90,12 @@ func (r *PGRepository) GetAvailability(ctx context.Context, coachID uuid.UUID) (
 }
 
 // ListCoaches retrieves active coaches matching filters.
-func (r *PGRepository) ListCoaches(ctx context.Context, specialty, sessionMode string, maxPrice *int) ([]CoachProfileWithUser, error) {
+func (r *PGRepository) ListCoaches(ctx context.Context, specialty, sessionMode string, maxPrice *int, limit, offset int) ([]CoachProfileWithUser, error) {
 	// For now, list all active coaches - filtering would require joining with users table
 	var profiles []CoachProfile
-	query := r.db.WithContext(ctx).Where("is_active = ?", true)
+	query := r.db.WithContext(ctx).
+		Where("is_active = ?", true).
+		Where("EXISTS (SELECT 1 FROM users u WHERE u.id = coach_profiles.user_id AND u.deleted_at IS NULL)")
 
 	if specialty != "" {
 		query = query.Where("specialties LIKE ?", "%"+specialty+"%")
@@ -101,6 +106,8 @@ func (r *PGRepository) ListCoaches(ctx context.Context, specialty, sessionMode s
 	if maxPrice != nil {
 		query = query.Where("hourly_rate_cents <= ?", *maxPrice)
 	}
+
+	query = query.Order("created_at DESC, user_id ASC").Limit(limit).Offset(offset)
 
 	if err := query.Find(&profiles).Error; err != nil {
 		return nil, fmt.Errorf("listing coaches: %w", err)

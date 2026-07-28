@@ -35,11 +35,13 @@ type CheckoutResponse struct {
 }
 
 // WebhookRequest is the body for POST /subscriptions/webhook (public).
+// Signature verification happens against the raw request body + the
+// X-Pairly-Signature header in the handler, before this struct is populated —
+// see Handler.webhook. There is deliberately no in-body signature field.
 type WebhookRequest struct {
-	Signature   string `json:"signature" binding:"required"`
-	UserID      string `json:"user_id" binding:"required,uuid"`
-	Tier        string `json:"tier" binding:"required,oneof=free plus gold"`
-	Status      string `json:"status" binding:"required,oneof=active cancelled expired"`
+	UserID      string `json:"user_id" validate:"required,uuid"`
+	Tier        string `json:"tier" validate:"required,oneof=free plus gold"`
+	Status      string `json:"status" validate:"required,oneof=active cancelled expired"`
 	ProviderRef string `json:"provider_ref"`
 }
 
@@ -47,4 +49,20 @@ type WebhookRequest struct {
 type WebhookResponse struct {
 	Tier   string `json:"tier"`
 	Status string `json:"status"`
+}
+
+// RevenueCatWebhookBody is the outer envelope RevenueCat POSTs — everything
+// of interest is nested one level under "event".
+type RevenueCatWebhookBody struct {
+	Event RevenueCatEvent `json:"event"`
+}
+
+// RevenueCatEvent is the subset of RevenueCat's event payload this handler
+// reads. ExpirationAtMs is a pointer because non-purchase event types omit it.
+type RevenueCatEvent struct {
+	Type           string `json:"type"`
+	AppUserID      string `json:"app_user_id"`
+	ProductID      string `json:"product_id"`
+	ID             string `json:"id"` // -> Subscription.ProviderRef, so replays converge
+	ExpirationAtMs *int64 `json:"expiration_at_ms"`
 }

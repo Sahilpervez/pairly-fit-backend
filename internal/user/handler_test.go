@@ -79,7 +79,7 @@ func buildUserTestService(repo UserRepository) *Service {
 		minimalUserConfig(),
 		&stubOutbox{},
 		cachetest.NewFakeCache(),
-	)
+		nil)
 }
 
 func TestHandler_GetInterests_ReturnsInterestResponseEnvelope(t *testing.T) {

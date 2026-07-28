@@ -1,8 +1,6 @@
 package qr
 
 import (
-	"net/http"
-
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/pairly/fit-backend/internal/platform/httpx"
@@ -28,15 +26,17 @@ func (h *Handler) Register(rg *gin.RouterGroup) {
 	}
 }
 
-// getQRImage returns a QR PNG image for a meetup (attendee only).
+// getQRImage returns the QR token payload for a meetup (attendee only).
 //
-// @Summary Get meetup QR image
-// @Description Returns a PNG QR code image for the meetup
+// @Summary Get meetup QR payload
+// @Description Returns {qr_token, qr_expires_at} as JSON. The token is also echoed in the
+// @Description X-QR-Token response header for the shipped client, which renders the QR
+// @Description client-side and reads only that header.
 // @Tags meetups
-// @Produce image/png
+// @Produce json
 // @Security BearerAuth
 // @Param id path string true "Meetup ID"
-// @Success 200 {file} binary "PNG image"
+// @Success 200 {object} QRTokenResponse
 // @Failure 403 {object} httpx.AppError
 // @Failure 404 {object} httpx.AppError
 // @Router /meetups/{id}/qr [get]
@@ -55,14 +55,13 @@ func (h *Handler) getQRImage(c *gin.Context) {
 		return
 	}
 
-	data, token, err := h.svc.GetQRImage(c.Request.Context(), meetupID, userID)
+	payload, err := h.svc.GetQRPayload(c.Request.Context(), meetupID, userID)
 	if err != nil {
 		httpx.WriteError(c, err)
 		return
 	}
-	c.Header("Content-Type", "image/png")
-	c.Header("X-QR-Token", token)
-	c.Data(http.StatusOK, "image/png", data)
+	c.Header("X-QR-Token", payload.QRToken)
+	httpx.OK(c, payload)
 }
 
 // verifyQR verifies a QR token as a host.
@@ -103,5 +102,3 @@ func (h *Handler) verifyQR(c *gin.Context) {
 	}
 	httpx.OK(c, resp)
 }
-
-var _ = http.StatusOK

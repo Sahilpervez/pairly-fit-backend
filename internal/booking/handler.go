@@ -24,6 +24,7 @@ func (h *Handler) Register(authed *gin.RouterGroup) {
 	authed.POST("/bookings/:id/confirm", h.confirm)
 	authed.POST("/bookings/:id/cancel", h.cancel)
 	authed.POST("/bookings/:id/complete", h.complete)
+	authed.POST("/bookings/:id/feedback", h.createFeedback)
 	authed.GET("/bookings/:id/meeting-link", h.meetingLink)
 }
 
@@ -51,6 +52,12 @@ func writeBookingErr(c *gin.Context, err error) {
 		httpx.WriteError(c, httpx.ErrBadRequest) // 400
 	case errors.Is(err, ErrNotOnlineKind):
 		httpx.WriteError(c, httpx.ErrBadRequest) // 400
+	case errors.Is(err, ErrNotClient):
+		httpx.WriteError(c, httpx.ErrForbidden) // 403
+	case errors.Is(err, ErrAlreadyRated):
+		httpx.WriteError(c, httpx.ErrConflict) // 409
+	case errors.Is(err, ErrInvalidScheduledAt):
+		httpx.ValidationError(c, "scheduled_at must be RFC3339") // 422
 	default:
 		httpx.WriteError(c, err) // 500
 	}
@@ -259,6 +266,52 @@ func (h *Handler) complete(c *gin.Context) {
 	}
 
 	httpx.OK(c, resp)
+}
+
+// createFeedback handles POST /bookings/:id/feedback.
+//
+//	@Summary		Leave feedback for a completed booking
+//	@Description	Client-only, one per booking, booking must be completed. Rating 1–5.
+//	@Tags			booking
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id		path		string					true	"Booking ID (UUID)"
+//	@Param			body	body		CreateFeedbackRequest	true	"Feedback"
+//	@Success		201		{object}	FeedbackResponse
+//	@Failure		400		{object}	httpx.AppError
+//	@Failure		401		{object}	httpx.AppError
+//	@Failure		403		{object}	httpx.AppError
+//	@Failure		404		{object}	httpx.AppError
+//	@Failure		409		{object}	httpx.AppError
+//	@Failure		422		{object}	httpx.AppError
+//	@Router			/bookings/{id}/feedback [post]
+func (h *Handler) createFeedback(c *gin.Context) {
+	userID, err := h.getUserID(c)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		httpx.WriteError(c, httpx.ErrBadRequest)
+		return
+	}
+	var req CreateFeedbackRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.BadRequest(c, "invalid request body", nil)
+		return
+	}
+	if err := validator.Validate(req); err != nil {
+		httpx.ValidationError(c, err.Error()) // 422 for rating out of 1–5
+		return
+	}
+	resp, err := h.svc.CreateFeedback(c.Request.Context(), userID, id, req)
+	if err != nil {
+		writeBookingErr(c, err)
+		return
+	}
+	httpx.Created(c, resp)
 }
 
 // meetingLink handles GET /bookings/:id/meeting-link.

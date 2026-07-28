@@ -36,6 +36,30 @@ type MeetingLinkResponse struct {
 	URL string `json:"url"`
 }
 
+// CreateFeedbackRequest is the body for POST /bookings/:id/feedback.
+type CreateFeedbackRequest struct {
+	Rating  int    `json:"rating" validate:"required,min=1,max=5"`
+	Comment string `json:"comment" validate:"max=500"`
+}
+
+// FeedbackResponse is the 201 body after creating feedback.
+type FeedbackResponse struct {
+	BookingID string  `json:"booking_id"`
+	Rating    int     `json:"rating"`
+	Comment   *string `json:"comment,omitempty"`
+	CreatedAt string  `json:"created_at"`
+}
+
+// toFeedbackResponse converts a SessionFeedback model to a FeedbackResponse.
+func toFeedbackResponse(f *SessionFeedback) FeedbackResponse {
+	return FeedbackResponse{
+		BookingID: f.BookingID.String(),
+		Rating:    int(f.Rating),
+		Comment:   f.Comment,
+		CreatedAt: f.CreatedAt.Format(time.RFC3339),
+	}
+}
+
 // toResponse converts a Booking model to a BookingResponse.
 func toResponse(b *Booking) BookingResponse {
 	resp := BookingResponse{

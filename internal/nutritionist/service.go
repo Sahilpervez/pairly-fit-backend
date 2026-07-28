@@ -124,6 +124,14 @@ func (s *Service) UpdateProfile(ctx context.Context, nutritionistID uuid.UUID, r
 	return nil
 }
 
+// InvalidateCatalogCache clears the cached nutritionist catalog list. Called on
+// account deletion (Phase 9 A3) so a deleted nutritionist's name/city/photo
+// stops being served by GET /nutritionists within one request rather than
+// lingering for CatalogTTL — the A3 SQL erasure filter sits behind this cache.
+func (s *Service) InvalidateCatalogCache(ctx context.Context) error {
+	return s.cache.Del(ctx, nutritionistCatalogListKey)
+}
+
 // ListDietPlans returns diet plans for a nutritionist.
 func (s *Service) ListDietPlans(ctx context.Context, nutritionistID uuid.UUID, includeUnpublished bool) ([]DietPlanResponse, error) {
 	plans, err := s.repo.ListDietPlans(ctx, nutritionistID, !includeUnpublished)
@@ -153,6 +161,40 @@ func (s *Service) ListDietPlans(ctx context.Context, nutritionistID uuid.UUID, i
 		}
 	}
 	return result, nil
+}
+
+// ListPublishedDietPlans returns the published diet plans for a nutritionist,
+// content_url omitted. 404 for an unknown nutritionist; empty slice (not 404)
+// for a known nutritionist with no published plans.
+func (s *Service) ListPublishedDietPlans(ctx context.Context, nutritionistID uuid.UUID) ([]PublicDietPlanResponse, error) {
+	profile, err := s.repo.GetProfile(ctx, nutritionistID)
+	if err != nil {
+		return nil, fmt.Errorf("getting nutritionist profile: %w", err)
+	}
+	if profile == nil {
+		return nil, ErrNutritionistNotFound
+	}
+	plans, err := s.repo.ListDietPlans(ctx, nutritionistID, true) // publishedOnly
+	if err != nil {
+		return nil, fmt.Errorf("listing published diet plans: %w", err)
+	}
+	out := make([]PublicDietPlanResponse, len(plans))
+	for i, p := range plans {
+		desc := ""
+		if p.Description != nil {
+			desc = *p.Description
+		}
+		out[i] = PublicDietPlanResponse{
+			ID:             p.ID,
+			NutritionistID: p.NutritionistID,
+			Title:          p.Title,
+			Description:    desc,
+			PriceCents:     p.PriceCents,
+			IsPublished:    p.IsPublished,
+			CreatedAt:      p.CreatedAt,
+		}
+	}
+	return out, nil
 }
 
 // CreateDietPlan creates a new diet plan for the nutritionist.
@@ -363,6 +405,7 @@ type ServiceI interface {
 	GetProfile(ctx context.Context, nutritionistID uuid.UUID) (*NutritionistDetailResponse, error)
 	UpdateProfile(ctx context.Context, nutritionistID uuid.UUID, req UpdateProfileRequest) error
 	ListDietPlans(ctx context.Context, nutritionistID uuid.UUID, includeUnpublished bool) ([]DietPlanResponse, error)
+	ListPublishedDietPlans(ctx context.Context, nutritionistID uuid.UUID) ([]PublicDietPlanResponse, error)
 	CreateDietPlan(ctx context.Context, nutritionistID uuid.UUID, req CreateDietPlanRequest) (*DietPlanResponse, error)
 	UpdateDietPlan(ctx context.Context, nutritionistID uuid.UUID, planID uuid.UUID, req UpdateDietPlanRequest) (*DietPlanResponse, error)
 	DeleteDietPlan(ctx context.Context, nutritionistID uuid.UUID, planID uuid.UUID) error

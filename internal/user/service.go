@@ -39,26 +39,56 @@ type OutboxEnqueuer interface {
 	Enqueue(ctx context.Context, tx *gorm.DB, eventType string, aggregateID uuid.UUID, payload any) error
 }
 
+// AuthStatusInvalidator is the consumer-local interface for invalidating a
+// user's cached auth-status entry after DeleteAccount. Satisfied structurally
+// by *authstatus.Checker (internal/platform/authstatus) — no adapter struct
+// needed; main.go passes the same *authstatus.Checker used by
+// middleware.RequireAuth. See docs/phase9-design.md §9.A/A2.
+type AuthStatusInvalidator interface {
+	Invalidate(ctx context.Context, userID uuid.UUID) error
+}
+
+// CatalogInvalidator clears the coach/nutritionist catalog LIST caches on
+// account deletion. Those caches sit in front of the A3 SQL erasure filter, so
+// without invalidation GET /coaches and GET /nutritionists re-leak a deleted
+// user's name/photo for up to CatalogTTL. Cross-domain (rule #1), so it is
+// injected via a main.go adapter — and via a SETTER, not the constructor,
+// because userSvc is built before nutritionistSvc in main.go (the same
+// boot-order remedy the design prescribes for D3). May be nil (no-op).
+type CatalogInvalidator interface {
+	InvalidateCatalogs(ctx context.Context) error
+}
+
 // Service handles user profile business logic.
 type Service struct {
-	repo       UserRepository
-	storage    storage.BlobStore
-	cfg        *config.Config
-	outbox     OutboxEnqueuer
-	cache      cache.Cache
-	profileTTL time.Duration
-	sfGroup    singleflight.Group
+	repo               UserRepository
+	storage            storage.BlobStore
+	cfg                *config.Config
+	outbox             OutboxEnqueuer
+	cache              cache.Cache
+	authInvalidator    AuthStatusInvalidator // may be nil (test-only guard; production always injects) — D7
+	catalogInvalidator CatalogInvalidator    // may be nil; set post-construction via SetCatalogInvalidator
+	profileTTL         time.Duration
+	sfGroup            singleflight.Group
+}
+
+// SetCatalogInvalidator injects the cross-domain catalog-cache invalidator
+// after construction (see CatalogInvalidator for why it is not a constructor
+// param). Safe to leave unset — DeleteAccount nil-checks it.
+func (s *Service) SetCatalogInvalidator(ci CatalogInvalidator) {
+	s.catalogInvalidator = ci
 }
 
 // NewService creates a new user Service.
-func NewService(repo UserRepository, storage storage.BlobStore, cfg *config.Config, outbox OutboxEnqueuer, c cache.Cache) *Service {
+func NewService(repo UserRepository, storage storage.BlobStore, cfg *config.Config, outbox OutboxEnqueuer, c cache.Cache, authInvalidator AuthStatusInvalidator) *Service {
 	return &Service{
-		repo:       repo,
-		storage:    storage,
-		cfg:        cfg,
-		outbox:     outbox,
-		cache:      c,
-		profileTTL: cfg.Cache.ProfileTTL,
+		repo:            repo,
+		storage:         storage,
+		cfg:             cfg,
+		outbox:          outbox,
+		cache:           c,
+		authInvalidator: authInvalidator,
+		profileTTL:      cfg.Cache.ProfileTTL,
 	}
 }
 
@@ -406,5 +436,19 @@ func (s *Service) DeleteAccount(ctx context.Context, userID uuid.UUID) error {
 	// cached ProfileResponse is now stale; invalidate it like every other write.
 	// Idempotent re-deletes harmlessly Del an already-absent key.
 	_ = s.cache.Del(ctx, profileKey(userID))
+	// A2: invalidate the cached auth-status entry so RequireAuth rejects this
+	// account immediately rather than waiting out the 5m "active" TTL.
+	// Best-effort, matching the cache.Del above — a failure here just means
+	// the stale entry expires naturally within 5m, not a security hole.
+	if s.authInvalidator != nil {
+		_ = s.authInvalidator.Invalidate(ctx, userID)
+	}
+	// A3: purge the coach/nutritionist catalog LIST caches so a deleted user
+	// stops appearing in GET /coaches and GET /nutritionists within one request
+	// instead of after CatalogTTL (the SQL erasure filter sits behind them).
+	// Best-effort — a failure just means the leak persists until the TTL lapses.
+	if s.catalogInvalidator != nil {
+		_ = s.catalogInvalidator.InvalidateCatalogs(ctx)
+	}
 	return nil
 }

@@ -53,6 +53,9 @@ type QuotaSnapshot struct {
 
 // Domain sentinels.
 var (
-	ErrNotFound         = errors.New("subscription not found")
+	ErrNotFound = errors.New("subscription not found")
+	// ErrInvalidSignature is raised from Handler.webhook (not Service) — signature
+	// verification against the raw request body happens at the transport layer,
+	// before WebhookRequest is even unmarshaled. See Handler.webhook.
 	ErrInvalidSignature = errors.New("invalid webhook signature")
 )

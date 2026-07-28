@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"log/slog"
 	"os"
 	"sync"
@@ -149,11 +150,14 @@ func (f *fakePresenceChecker) IsPresent(_ context.Context, _, _ uuid.UUID) (bool
 
 type fakeRepo struct {
 	Repository
-	lastSeen    time.Time
-	lastSeenErr error
+	lastSeen      time.Time
+	lastSeenErr   error
 	tokensForUser []string
-	tokensErr   error
-	createCalled int
+	tokensErr     error
+	createCalled  int
+
+	mu             sync.Mutex
+	deletedByValue []string
 }
 
 func (f *fakeRepo) GetLastSeenAt(_ context.Context, _ uuid.UUID) (time.Time, error) {
@@ -169,20 +173,28 @@ func (f *fakeRepo) Create(_ context.Context, _ *Notification) error {
 	return nil
 }
 
-type fakePusher struct {
-	callCount   int
-	lastTokens  []string
-	lastPayload push.PushPayload
-	mu          sync.Mutex
+func (f *fakeRepo) DeleteTokensByValue(_ context.Context, tokens []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deletedByValue = append(f.deletedByValue, tokens...)
+	return nil
 }
 
-func (f *fakePusher) SendToTokens(_ context.Context, tokens []string, payload push.PushPayload) error {
+type fakePusher struct {
+	callCount    int
+	lastTokens   []string
+	lastPayload  push.PushPayload
+	invalidToRet []string // C3: tokens this fake reports as dead on the next call
+	mu           sync.Mutex
+}
+
+func (f *fakePusher) SendToTokens(_ context.Context, tokens []string, payload push.PushPayload) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.callCount++
 	f.lastTokens = tokens
 	f.lastPayload = payload
-	return nil
+	return f.invalidToRet, nil
 }
 
 var _ push.Pusher = (*fakePusher)(nil)
@@ -258,7 +270,7 @@ func TestHandleWebhook_PresenceTrue_SkipFCM(t *testing.T) {
 
 func TestHandleWebhook_LastSeenRecent_SkipFCM(t *testing.T) {
 	repo := &fakeRepo{
-		lastSeen:    time.Now().Add(-30 * time.Second),
+		lastSeen:      time.Now().Add(-30 * time.Second),
 		tokensForUser: []string{"tok1"},
 	}
 	presence := &fakePresenceChecker{present: false}
@@ -301,6 +313,9 @@ func TestHandleWebhook_Dispatch(t *testing.T) {
 	defer pusher.mu.Unlock()
 	assert.Equal(t, 1, pusher.callCount, "pusher must be called once")
 	assert.Equal(t, []string{"tok1"}, pusher.lastTokens)
+	wantDeeplink := fmt.Sprintf("pairlyfit://conversation?conversationId=%s", payload.ConversationID)
+	assert.Equal(t, wantDeeplink, pusher.lastPayload.Data["deeplink"], "C1: deeplink must use the pairlyfit scheme with no message_id query param")
+	assert.Equal(t, payload.MessageID.String(), pusher.lastPayload.Data["message_id"], "message_id must still be present as its own Data key")
 }
 
 func TestHandleWebhook_PresenceError_FailOpen(t *testing.T) {

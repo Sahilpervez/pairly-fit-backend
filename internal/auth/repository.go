@@ -155,15 +155,29 @@ func (r *PGRepository) RevokeRefreshToken(ctx context.Context, id uuid.UUID, rep
 	return nil
 }
 
-// RevokeAllUserTokens marks all active refresh tokens for a user as revoked.
+// RevokeAllUserTokens marks all active refresh tokens for a user as revoked
+// and purges their push tokens in the same transaction (C3). This is the
+// "session compromised or force-revoked" signal — fired on refresh-token-
+// reuse detection in Service.RefreshToken (service.go:189). Do NOT call this
+// reap from RevokeRefreshToken: that fires on every normal token rotation
+// and would unregister push on every refresh (docs/phase9-design.md
+// §"Handoff to Quill" item 4).
+//
+// Raw SQL against push_tokens (not the notification.PushToken GORM model) —
+// auth cannot import internal/notification (rule #1). Same precedent as
+// user.PGRepository.DeleteAccount's raw DELETEs against tables it doesn't own.
 func (r *PGRepository) RevokeAllUserTokens(ctx context.Context, userID uuid.UUID) error {
-	if err := r.db.WithContext(ctx).
-		Model(&RefreshToken{}).
-		Where("user_id = ? AND revoked_at IS NULL", userID).
-		Updates(map[string]any{"revoked_at": gorm.Expr("NOW()")}).Error; err != nil {
-		return fmt.Errorf("revoking all user tokens: %w", err)
-	}
-	return nil
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&RefreshToken{}).
+			Where("user_id = ? AND revoked_at IS NULL", userID).
+			Updates(map[string]any{"revoked_at": gorm.Expr("NOW()")}).Error; err != nil {
+			return fmt.Errorf("revoking all user tokens: %w", err)
+		}
+		if err := tx.Exec(`DELETE FROM push_tokens WHERE user_id = ?`, userID).Error; err != nil {
+			return fmt.Errorf("purging push tokens on forced revocation: %w", err)
+		}
+		return nil
+	})
 }
 
 // SetVerifiedGender updates the user's verified gender and sets the verification timestamp.

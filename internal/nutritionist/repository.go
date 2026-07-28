@@ -32,11 +32,13 @@ func NewPGRepository(db *gorm.DB) *PGRepository {
 
 var _ Repository = (*PGRepository)(nil)
 
-// GetProfile retrieves a nutritionist profile by user ID.
+// GetProfile retrieves a nutritionist profile by user ID. Returns (nil, nil)
+// if the nutritionist is soft-deleted — same not-found shape as a missing row.
 func (r *PGRepository) GetProfile(ctx context.Context, userID uuid.UUID) (*NutritionistProfile, error) {
 	var p NutritionistProfile
 	if err := r.db.WithContext(ctx).
 		Where("user_id = ?", userID).
+		Where("EXISTS (SELECT 1 FROM users u WHERE u.id = nutritionist_profiles.user_id AND u.deleted_at IS NULL)").
 		First(&p).Error; err != nil {
 		if err == gorm.ErrRecordNotFound {
 			return nil, nil
@@ -109,11 +111,12 @@ func (r *PGRepository) DeleteDietPlan(ctx context.Context, planID uuid.UUID) err
 	return nil
 }
 
-// ListNutritionists retrieves all active nutritionists.
+// ListNutritionists retrieves all active, non-deleted nutritionists.
 func (r *PGRepository) ListNutritionists(ctx context.Context) ([]NutritionistProfileWithUser, error) {
 	var profiles []NutritionistProfile
 	if err := r.db.WithContext(ctx).
 		Where("is_active = ?", true).
+		Where("EXISTS (SELECT 1 FROM users u WHERE u.id = nutritionist_profiles.user_id AND u.deleted_at IS NULL)").
 		Order("created_at DESC").
 		Find(&profiles).Error; err != nil {
 		return nil, fmt.Errorf("listing nutritionists: %w", err)

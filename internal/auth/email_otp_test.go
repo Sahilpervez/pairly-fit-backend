@@ -32,6 +32,10 @@ type fakeRepo struct {
 	consumedAllFor []uuid.UUID
 	incrementedIDs []uuid.UUID
 	verifiedEmails []uuid.UUID
+
+	// C3: reuse-detection call tracking (which revoke path fired).
+	revokeAllUserTokensCalls []uuid.UUID
+	revokeRefreshTokenCalls  []uuid.UUID
 }
 
 func newFakeRepo() *fakeRepo {
@@ -117,12 +121,19 @@ func (r *fakeRepo) FindRefreshTokenByHash(_ context.Context, hash string) (*Refr
 	return t, nil
 }
 
-func (r *fakeRepo) RevokeRefreshToken(_ context.Context, _ uuid.UUID, _ *uuid.UUID) error {
+func (r *fakeRepo) RevokeRefreshToken(_ context.Context, id uuid.UUID, _ *uuid.UUID) error {
+	r.revokeRefreshTokenCalls = append(r.revokeRefreshTokenCalls, id)
 	return nil
 }
 
-func (r *fakeRepo) RevokeAllUserTokens(_ context.Context, _ uuid.UUID) error {
+func (r *fakeRepo) RevokeAllUserTokens(_ context.Context, userID uuid.UUID) error {
+	r.revokeAllUserTokensCalls = append(r.revokeAllUserTokensCalls, userID)
 	return nil
+}
+
+// addRefreshToken registers a RefreshToken in the fake repo's token index.
+func (r *fakeRepo) addRefreshToken(t *RefreshToken) {
+	r.refreshTokens[t.TokenHash] = t
 }
 
 func (r *fakeRepo) SetVerifiedGender(_ context.Context, _ uuid.UUID, _ string) error {
@@ -449,7 +460,7 @@ func TestVerifyEmail_MaxAttempts_Locked(t *testing.T) {
 	repo := newFakeRepo()
 	svc := testService(repo, &fakeEmailer{}, &fakeFirebaseVerifier{})
 
-	_, _, rawToken := makeUserWithOTP(t, repo, "locked@example.com", false, 5 /* == MaxAttempts */,
+	_, _, rawToken := makeUserWithOTP(t, repo, "locked@example.com", false, 5, /* == MaxAttempts */
 		time.Now().Add(3*time.Minute), time.Now())
 
 	_, err := svc.VerifyEmail(context.Background(), VerifyEmailRequest{

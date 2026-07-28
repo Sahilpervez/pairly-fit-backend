@@ -1,6 +1,10 @@
 package discovery
 
-import "github.com/google/uuid"
+import (
+	"time"
+
+	"github.com/google/uuid"
+)
 
 // FeedParams defines filtering and pagination for the discovery feed.
 type FeedParams struct {
@@ -41,4 +45,11 @@ type DiscoveryCard struct {
 // BoostRequest is the payload for activating a boost.
 type BoostRequest struct {
 	Kind string `json:"kind" validate:"required,oneof=boost superboost"`
+}
+
+// BoostStatusResponse is the API view of an active discovery boost.
+type BoostStatusResponse struct {
+	ID        uuid.UUID `json:"id"`
+	Kind      string    `json:"kind"`
+	ExpiresAt time.Time `json:"expires_at"`
 }

@@ -25,13 +25,27 @@ type OutboxEnqueuer interface {
 	Enqueue(ctx context.Context, tx *gorm.DB, eventType string, aggregateID uuid.UUID, payload any) error
 }
 
+// DisplayNameLookup is the consumer-local interface for resolving a user's
+// display name for C2 push-copy interpolation. Unlike BookingNotifier (which
+// matches notification.Service.Notify's signature verbatim and needs no
+// adapter), user.PGRepository.GetProfile returns *user.Profile, not
+// (string, error) — so this needs bookingUserAdapter in main.go. See
+// docs/phase9-c-spec.md §2 D3.
+type DisplayNameLookup interface {
+	// DisplayName returns userID's display name, or "" if unset, not found,
+	// or the lookup itself failed. Best-effort — callers must never let a
+	// name-lookup failure block or fail the notify path.
+	DisplayName(ctx context.Context, userID uuid.UUID) (string, error)
+}
+
 // Service handles booking business logic.
 type Service struct {
 	repo     Repository
 	notifier BookingNotifier
 	log      *slog.Logger
-	enqueuer OutboxEnqueuer // may be nil (test-only guard; production always injects)
-	db       *gorm.DB       // may be nil (test-only guard; production always injects)
+	enqueuer OutboxEnqueuer    // may be nil (test-only guard; production always injects)
+	db       *gorm.DB          // may be nil (test-only guard; production always injects)
+	names    DisplayNameLookup // may be nil (test-only guard; production always injects)
 }
 
 // NewService creates a new booking Service.
@@ -41,6 +55,7 @@ func NewService(
 	log *slog.Logger,
 	enqueuer OutboxEnqueuer,
 	db *gorm.DB,
+	names DisplayNameLookup,
 ) *Service {
 	return &Service{
 		repo:     repo,
@@ -48,6 +63,7 @@ func NewService(
 		log:      log,
 		enqueuer: enqueuer,
 		db:       db,
+		names:    names,
 	}
 }
 
@@ -143,13 +159,14 @@ func (s *Service) CreateBooking(ctx context.Context, clientID uuid.UUID, req Cre
 		meetingURL = ptrString("https://meet.jit.si/pairlyfit-" + id.String())
 	}
 
-	// Parse optional scheduled_at
+	// Parse optional scheduled_at (RFC3339). Present-but-unparseable → 422.
 	var scheduledAt *time.Time
 	if req.ScheduledAt != nil {
 		t, err := time.Parse(time.RFC3339, *req.ScheduledAt)
-		if err == nil {
-			scheduledAt = &t
+		if err != nil {
+			return BookingResponse{}, ErrInvalidScheduledAt
 		}
+		scheduledAt = &t
 	}
 
 	// Parse optional location_address
@@ -191,11 +208,17 @@ func (s *Service) CreateBooking(ctx context.Context, clientID uuid.UUID, req Cre
 		}()
 		nctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if err := s.notifier.Notify(nctx, providerID, string(domain.NotifBookingNew), map[string]any{
-			"booking_id": b.ID,
-			"client_id":  clientID,
-			"kind":       b.Kind,
-		}); err != nil {
+		payload := map[string]any{
+			"booking_id":   b.ID,
+			"client_id":    clientID,
+			"booking_kind": b.Kind, // C2: renamed from "kind" — collides with the reserved notification-kind Data key
+		}
+		if s.names != nil {
+			if name, err := s.names.DisplayName(nctx, clientID); err == nil && name != "" {
+				payload["display_name"] = name
+			}
+		}
+		if err := s.notifier.Notify(nctx, providerID, string(domain.NotifBookingNew), payload); err != nil {
 			s.log.Error("booking new notify failed", "booking_id", b.ID, "recipient", providerID, "error", err)
 		}
 	}()
@@ -229,6 +252,7 @@ func (s *Service) Confirm(ctx context.Context, userID, id uuid.UUID) (BookingRes
 	resp := toResponse(fresh)
 
 	clientID := b.ClientID
+	providerID := b.ProviderID
 	// Detached non-blocking notify client of confirmation.
 	go func() {
 		defer func() {
@@ -238,10 +262,16 @@ func (s *Service) Confirm(ctx context.Context, userID, id uuid.UUID) (BookingRes
 		}()
 		nctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if err := s.notifier.Notify(nctx, clientID, string(domain.NotifBookingConfirmed), map[string]any{
-			"booking_id": id,
-			"kind":       b.Kind,
-		}); err != nil {
+		payload := map[string]any{
+			"booking_id":   id,
+			"booking_kind": b.Kind, // C2: renamed from "kind" — see CreateBooking above
+		}
+		if s.names != nil {
+			if name, err := s.names.DisplayName(nctx, providerID); err == nil && name != "" {
+				payload["display_name"] = name
+			}
+		}
+		if err := s.notifier.Notify(nctx, clientID, string(domain.NotifBookingConfirmed), payload); err != nil {
 			s.log.Error("booking confirmed notify failed", "booking_id", id, "recipient", clientID, "error", err)
 		}
 	}()
@@ -305,6 +335,37 @@ func (s *Service) Complete(ctx context.Context, userID, id uuid.UUID) (BookingRe
 	}
 
 	return toResponse(fresh), nil
+}
+
+// CreateFeedback records client feedback for a completed booking.
+// Client-only, one per booking, booking must be completed.
+func (s *Service) CreateFeedback(ctx context.Context, userID, bookingID uuid.UUID, req CreateFeedbackRequest) (FeedbackResponse, error) {
+	b, err := s.authorize(ctx, bookingID, userID) // 404 for non-participants
+	if err != nil {
+		return FeedbackResponse{}, err
+	}
+	if userID != b.ClientID {
+		return FeedbackResponse{}, ErrNotClient // provider is a participant; only client may rate
+	}
+	if b.Status != string(domain.BookingCompleted) {
+		return FeedbackResponse{}, ErrInvalidTransition // 409
+	}
+
+	f := &SessionFeedback{
+		BookingID: b.ID,
+		CoachID:   b.ProviderID,
+		ClientID:  b.ClientID,
+		Rating:    int16(req.Rating),
+		CreatedAt: time.Now(),
+	}
+	if req.Comment != "" {
+		f.Comment = ptrString(req.Comment)
+	}
+
+	if err := s.repo.CreateFeedback(ctx, f); err != nil {
+		return FeedbackResponse{}, err // ErrAlreadyRated (409) bubbles
+	}
+	return toFeedbackResponse(f), nil
 }
 
 // MeetingLink returns the Jitsi meeting URL for an online booking.

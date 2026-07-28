@@ -145,7 +145,7 @@ func TestService_GetInterestsAll_MapsToInterestResponse(t *testing.T) {
 				minimalUserConfig(),
 				&stubOutbox{},
 				cachetest.NewFakeCache(),
-			)
+				nil)
 
 			got, err := svc.GetInterestsAll(context.Background())
 			require.NoError(t, err)
@@ -196,7 +196,7 @@ func TestService_GetProfile_PhotosIncludeIDURLAndPosition(t *testing.T) {
 				minimalUserConfig(),
 				&stubOutbox{},
 				cachetest.NewFakeCache(),
-			)
+				nil)
 
 			got, err := svc.GetProfile(context.Background(), userID, "verified")
 			require.NoError(t, err)
@@ -243,7 +243,7 @@ func TestService_PresignPhotoUpload_KeyShape(t *testing.T) {
 				minimalUserConfig(),
 				&stubOutbox{},
 				cachetest.NewFakeCache(),
-			)
+				nil)
 
 			got, err := svc.PresignPhotoUpload(context.Background(), userID, tt.contentType)
 			require.NoError(t, err)
@@ -277,7 +277,7 @@ func TestService_PresignPhotoUpload_StorageError(t *testing.T) {
 		minimalUserConfig(),
 		&stubOutbox{},
 		cachetest.NewFakeCache(),
-	)
+		nil)
 
 	got, err := svc.PresignPhotoUpload(context.Background(), uuid.New(), "image/jpeg")
 	assert.Nil(t, got)
@@ -293,7 +293,7 @@ func TestService_PresignPhotoUpload_InvalidContentType(t *testing.T) {
 		minimalUserConfig(),
 		&stubOutbox{},
 		cachetest.NewFakeCache(),
-	)
+		nil)
 
 	got, err := svc.PresignPhotoUpload(context.Background(), uuid.New(), "application/octet-stream")
 	assert.Nil(t, got)
@@ -307,7 +307,7 @@ func TestService_AddPhoto_PhotoLimitReached(t *testing.T) {
 		minimalUserConfig(),
 		&stubOutbox{},
 		cachetest.NewFakeCache(),
-	)
+		nil)
 
 	err := svc.AddPhoto(context.Background(), uuid.New(), "https://cdn.example.com/a.jpg", 0)
 	assert.True(t, errors.Is(err, ErrPhotoLimitReached))

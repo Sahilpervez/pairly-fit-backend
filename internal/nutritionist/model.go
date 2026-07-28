@@ -107,6 +107,17 @@ type NutritionistDetailResponse struct {
 	Bio            string    `json:"bio,omitempty"`
 }
 
+// PublicDietPlanResponse is the athlete-facing diet plan shape (no content_url).
+type PublicDietPlanResponse struct {
+	ID             uuid.UUID `json:"id"`
+	NutritionistID uuid.UUID `json:"nutritionist_id"`
+	Title          string    `json:"title"`
+	Description    string    `json:"description,omitempty"`
+	PriceCents     int       `json:"price_cents"`
+	IsPublished    bool      `json:"is_published"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
 // DietPlanResponse is returned when listing or getting a diet plan.
 type DietPlanResponse struct {
 	ID             uuid.UUID  `json:"id"`

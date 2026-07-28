@@ -43,6 +43,7 @@ func (h *Handler) Register(authed *gin.RouterGroup) {
 	{
 		n.GET("", h.list)
 		n.GET("/:id", h.get)
+		n.GET("/:id/diet-plans", h.listPublishedPlans)
 		n.PATCH("/me", h.updateProfile)
 	}
 	d := authed.Group("/diet-plans")
@@ -94,6 +95,33 @@ func (h *Handler) get(c *gin.Context) {
 		return
 	}
 	data, err := h.svc.GetProfile(c.Request.Context(), id)
+	if err != nil {
+		writeNutritionistError(c, err)
+		return
+	}
+	httpx.OK(c, data)
+}
+
+// listPublishedPlans handles GET /nutritionists/:id/diet-plans.
+//
+//	@Summary		List a nutritionist's published diet plans
+//	@Description	Any authed role. Published plans only; content_url is never included. 404 for unknown nutritionist, empty array for none.
+//	@Tags			nutritionist
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		string	true	"Nutritionist user ID (UUID)"
+//	@Success		200	{object}	[]PublicDietPlanResponse
+//	@Failure		400	{object}	httpx.AppError
+//	@Failure		401	{object}	httpx.AppError
+//	@Failure		404	{object}	httpx.AppError
+//	@Router			/nutritionists/{id}/diet-plans [get]
+func (h *Handler) listPublishedPlans(c *gin.Context) {
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		httpx.BadRequest(c, "invalid nutritionist id", nil)
+		return
+	}
+	data, err := h.svc.ListPublishedDietPlans(c.Request.Context(), id)
 	if err != nil {
 		writeNutritionistError(c, err)
 		return

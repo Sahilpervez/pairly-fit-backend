@@ -2,17 +2,22 @@ package qr
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/pairly/fit-backend/internal/platform/httpx"
 )
 
 var (
-	ErrMeetupNotFound  = errors.New("meetup not found")
-	ErrNotHost         = errors.New("only the host can verify a meetup")
-	ErrQRExpired       = errors.New("QR code has expired")
-	ErrAlreadyVerified = errors.New("meetup already verified")
+	ErrMeetupNotFound  = httpx.Coded("meetup_not_found", fmt.Errorf("%w: meetup not found", httpx.ErrNotFound))
+	ErrNotHost         = httpx.Coded("not_event_host", fmt.Errorf("%w: only the host can verify a meetup", httpx.ErrForbidden))
+	ErrQRExpired       = httpx.Coded("qr_expired", fmt.Errorf("%w: QR code has expired", httpx.ErrGone))
+	ErrAlreadyVerified = httpx.Coded("meetup_already_verified", fmt.Errorf("%w: meetup already verified", httpx.ErrConflict))
+	// ErrNotAttendee is promoted from an inline errors.New("unauthorized") — see
+	// docs/mobile-team-requirements/phase6-events.md item 4 / phase9-design.md §9.B/B1.
+	ErrNotAttendee = httpx.Coded("not_meetup_attendee", fmt.Errorf("%w: not the meetup attendee", httpx.ErrForbidden))
 )
 
 // Service handles QR meetup business logic.
@@ -29,19 +34,19 @@ func NewService(repo QRRepository, qrHMACSecret string) *Service {
 	}
 }
 
-// GetQRImage returns QR PNG bytes for a meetup.
-func (s *Service) GetQRImage(ctx context.Context, meetupID, userID uuid.UUID) ([]byte, string, error) {
+// GetQRPayload returns the QR token and expiry for a meetup (attendee only).
+func (s *Service) GetQRPayload(ctx context.Context, meetupID, userID uuid.UUID) (QRTokenResponse, error) {
 	m, err := s.repo.GetMeetup(ctx, meetupID)
 	if err != nil {
-		return nil, "", err
+		return QRTokenResponse{}, err
 	}
 	if m == nil {
-		return nil, "", ErrMeetupNotFound
+		return QRTokenResponse{}, ErrMeetupNotFound
 	}
 	if m.AttendeeID != userID {
-		return nil, "", errors.New("unauthorized")
+		return QRTokenResponse{}, ErrNotAttendee
 	}
-	return []byte(m.QRToken), m.QRToken, nil
+	return QRTokenResponse{QRToken: m.QRToken, QRExpiresAt: m.QRExpiresAt}, nil
 }
 
 // VerifyQR verifies a meetup QR token as a host.

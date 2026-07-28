@@ -55,11 +55,15 @@ func NewService(
 	}
 }
 
-// Compile-time check: Service satisfies push.Pusher (same method set as upgrade.NotificationService).
-// We assert against push.Pusher (NOT upgrade.NotificationService) to keep notification
-// free of an upgrade import. Structural satisfaction of upgrade.NotificationService is
-// verified at the cmd/api/main.go call site.
-var _ push.Pusher = (*Service)(nil)
+// Service.SendToTokens is fire-and-forget (dispatches via a detached
+// goroutine and returns before the send completes), so it cannot return the
+// real invalid-token list synchronously — its signature stays
+// (ctx, tokens, payload) error, matching upgrade.NotificationService
+// (internal/upgrade/service.go:70-72), NOT push.Pusher's C3-updated
+// (invalid []string, err error) shape. Structural satisfaction of
+// upgrade.NotificationService is verified at the cmd/api/main.go call site;
+// see docs/phase9-c-spec.md §2 D1 for why the old push.Pusher assertion here
+// was removed rather than updated.
 
 // List returns a paginated slice of notifications for a user.
 func (s *Service) List(ctx context.Context, userID uuid.UUID, limit, offset int) ([]NotificationResponse, int64, error) {
@@ -148,8 +152,17 @@ func (s *Service) SendToTokens(_ context.Context, tokens []string, payload push.
 		}()
 		pctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if err := s.pusher.SendToTokens(pctx, tokens, payload); err != nil {
+		invalid, err := s.pusher.SendToTokens(pctx, tokens, payload)
+		if err != nil {
 			s.log.Error("push send error", "tokens", len(tokens), "error", err)
+		}
+		// C3: FCM-feedback reap of permanently-dead tokens. Best-effort — this
+		// goroutine already runs after SendToTokens returned to its caller, so
+		// a failure here has no caller to surface to.
+		if len(invalid) > 0 {
+			if derr := s.repo.DeleteTokensByValue(pctx, invalid); derr != nil {
+				s.log.Warn("reaping dead push tokens failed", "count", len(invalid), "error", derr)
+			}
 		}
 	}()
 	return nil
@@ -222,8 +235,7 @@ func (s *Service) HandleNewMessageWebhook(ctx context.Context, payload SupabaseM
 	}
 
 	// Step 6: dispatch FCM (fire-and-forget goroutine via SendToTokens).
-	deeplink := fmt.Sprintf("pairly://chat/%s?message_id=%s",
-		payload.ConversationID, payload.MessageID)
+	deeplink := fmt.Sprintf("pairlyfit://conversation?conversationId=%s", payload.ConversationID)
 	_ = s.SendToTokens(ctx, tokens, push.PushPayload{
 		Title: "New message",
 		Body:  "You have a new message",
@@ -283,7 +295,9 @@ func notificationPayloadBytes(p SupabaseMessageWebhookPayload) json.RawMessage {
 }
 
 // Notify creates an in-app notification row and attempts a best-effort push.
-// The feed row is persisted synchronously; the push is fire-and-forget via SendToTokens.
+// The feed row is persisted synchronously; the push is fire-and-forget via
+// SendToTokens. Push title/body/Data are rendered per-kind (C2) via
+// renderPush — see render.go.
 func (s *Service) Notify(ctx context.Context, userID uuid.UUID, kind string, payload any) error {
 	b, err := json.Marshal(payload)
 	if err != nil {
@@ -307,6 +321,15 @@ func (s *Service) Notify(ctx context.Context, userID uuid.UUID, kind string, pay
 		return nil
 	}
 
-	_ = s.SendToTokens(ctx, tokens, push.PushPayload{Title: kind, Body: kind})
+	// Re-decode the just-marshaled payload into map[string]any for the
+	// renderer. This round trip is also why every renderer sees plain
+	// strings even for fields the producer set as uuid.UUID: json.Marshal of
+	// a uuid.UUID yields a quoted string, so Unmarshal into map[string]any
+	// hands the renderer a Go string, never a uuid.UUID. Best-effort: a
+	// failed unmarshal (payload wasn't JSON-object-shaped) leaves m nil,
+	// and renderPush degrades gracefully — every field reads as "".
+	var m map[string]any
+	_ = json.Unmarshal(b, &m)
+	_ = s.SendToTokens(ctx, tokens, renderPush(kind, m))
 	return nil
 }

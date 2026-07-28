@@ -258,6 +258,21 @@ func (r *PGRepository) CompleteOnboarding(ctx context.Context, userID uuid.UUID)
 
 // GetPublicProfile returns the public view of a user's profile.
 func (r *PGRepository) GetPublicProfile(ctx context.Context, viewerID, targetID uuid.UUID) (*PublicProfileResponse, error) {
+	// A3: gate on a single existence check before the four repo queries below —
+	// a deleted user's profile row is purged by DeleteAccount, but a
+	// soft-deleted-only (not yet purged) user must also 404 here. EXISTS
+	// guarantees exactly one row even for a forged/garbage targetID — see
+	// docs/phase9-a-spec.md §2 D5.
+	var exists bool
+	if err := r.db.WithContext(ctx).Raw(
+		`SELECT EXISTS(SELECT 1 FROM users WHERE id = ? AND deleted_at IS NULL)`, targetID,
+	).Scan(&exists).Error; err != nil {
+		return nil, fmt.Errorf("checking target user existence: %w", err)
+	}
+	if !exists {
+		return nil, ErrNotFound
+	}
+
 	var p Profile
 	if err := r.db.WithContext(ctx).
 		Where("user_id = ?", targetID).
@@ -365,7 +380,29 @@ func (r *PGRepository) DeleteAccount(ctx context.Context, userID uuid.UUID, enqu
 		}
 		// Already deleted — idempotent, not an error.
 
-		// 2. Revoke all active refresh tokens (raw SQL to avoid circular import with auth package).
+		// 2. Purge personal-data child rows (A3). Table names verified against
+		// migrations/ — NOT the same as internal/user/model.go's TableName()
+		// overrides for Photo/WorkoutTiming/FitnessGoal, which are themselves
+		// wrong (see docs/phase9-a-spec.md §2 D2 / GAPS.md). Order is not
+		// FK-constrained (all five reference users(id) directly, not each
+		// other) but is kept stable for diff-readability.
+		if err := tx.Exec(`DELETE FROM photos WHERE user_id = ?`, userID).Error; err != nil {
+			return fmt.Errorf("purging photos: %w", err)
+		}
+		if err := tx.Exec(`DELETE FROM user_interests WHERE user_id = ?`, userID).Error; err != nil {
+			return fmt.Errorf("purging user_interests: %w", err)
+		}
+		if err := tx.Exec(`DELETE FROM workout_timings WHERE user_id = ?`, userID).Error; err != nil {
+			return fmt.Errorf("purging workout_timings: %w", err)
+		}
+		if err := tx.Exec(`DELETE FROM push_tokens WHERE user_id = ?`, userID).Error; err != nil {
+			return fmt.Errorf("purging push_tokens: %w", err)
+		}
+		if err := tx.Exec(`DELETE FROM profiles WHERE user_id = ?`, userID).Error; err != nil {
+			return fmt.Errorf("purging profiles: %w", err)
+		}
+
+		// 3. Revoke all active refresh tokens (raw SQL to avoid circular import with auth package).
 		if err := tx.Exec(`
 			UPDATE refresh_tokens
 			SET revoked_at = NOW()
@@ -374,7 +411,7 @@ func (r *PGRepository) DeleteAccount(ctx context.Context, userID uuid.UUID, enqu
 			return fmt.Errorf("revoking refresh tokens: %w", err)
 		}
 
-		// 3. Enqueue outbox event (stub in B1; real write in B2).
+		// 4. Enqueue outbox event (stub in B1; real write in B2).
 		// Pass tx so the INSERT into supabase_outbox is atomic with this txn.
 		if err := enqueuer.Enqueue(ctx, tx, "user.delete", userID, map[string]any{
 			"user_id": userID,

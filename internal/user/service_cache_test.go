@@ -133,7 +133,7 @@ func minimalUserConfig() *config.Config {
 func TestGetProfile_CacheHit(t *testing.T) {
 	fc := cachetest.NewFakeCache()
 	repo := &countingProfileRepo{}
-	svc := NewService(repo, nil, minimalUserConfig(), &stubOutbox{}, fc)
+	svc := NewService(repo, nil, minimalUserConfig(), &stubOutbox{}, fc, nil)
 
 	ctx := context.Background()
 	userID := uuid.New()
@@ -154,7 +154,7 @@ func TestGetProfile_CacheHit(t *testing.T) {
 func TestGetProfile_VerifiedGenderStampedOnHit(t *testing.T) {
 	fc := cachetest.NewFakeCache()
 	repo := &countingProfileRepo{}
-	svc := NewService(repo, nil, minimalUserConfig(), &stubOutbox{}, fc)
+	svc := NewService(repo, nil, minimalUserConfig(), &stubOutbox{}, fc, nil)
 
 	ctx := context.Background()
 	userID := uuid.New()
@@ -174,7 +174,7 @@ func TestGetProfile_VerifiedGenderStampedOnHit(t *testing.T) {
 func TestGetProfile_InvalidatedOnUpdate(t *testing.T) {
 	fc := cachetest.NewFakeCache()
 	repo := &countingProfileRepo{}
-	svc := NewService(repo, nil, minimalUserConfig(), &stubOutbox{}, fc)
+	svc := NewService(repo, nil, minimalUserConfig(), &stubOutbox{}, fc, nil)
 
 	ctx := context.Background()
 	userID := uuid.New()
@@ -195,7 +195,7 @@ func TestGetProfile_InvalidatedOnUpdate(t *testing.T) {
 // TestGetProfile_FailOpen verifies that an always-failing cache does not break
 // GetProfile — the service must still return valid data.
 func TestGetProfile_FailOpen(t *testing.T) {
-	svc := NewService(&countingProfileRepo{}, nil, minimalUserConfig(), &stubOutbox{}, &cachetest.ErrCache{})
+	svc := NewService(&countingProfileRepo{}, nil, minimalUserConfig(), &stubOutbox{}, &cachetest.ErrCache{}, nil)
 
 	result, err := svc.GetProfile(context.Background(), uuid.New(), "female")
 	require.NoError(t, err, "cache error must never propagate to caller")
@@ -250,7 +250,7 @@ func TestGetProfile_DelCalledOnWriteMethods(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fc := cachetest.NewFakeCache()
-			svc := NewService(&countingProfileRepo{}, nil, minimalUserConfig(), &stubOutbox{}, fc)
+			svc := NewService(&countingProfileRepo{}, nil, minimalUserConfig(), &stubOutbox{}, fc, nil)
 
 			// Populate cache.
 			_, _ = svc.GetProfile(ctx, userID, "female")
@@ -422,7 +422,7 @@ func TestGetProfile_SF_Coalescing(t *testing.T) {
 	const n = 10
 	fc := cachetest.NewFakeCache()
 	repo := &concurrentCountingProfileRepo{}
-	svc := NewService(repo, nil, minimalUserConfig(), &stubOutbox{}, fc)
+	svc := NewService(repo, nil, minimalUserConfig(), &stubOutbox{}, fc, nil)
 
 	ctx := context.Background()
 	userID := uuid.New()
@@ -471,7 +471,7 @@ func TestGetProfile_SF_Coalescing(t *testing.T) {
 func TestGetProfile_SF_HitShortCircuits(t *testing.T) {
 	fc := cachetest.NewFakeCache()
 	repo := &concurrentCountingProfileRepo{}
-	svc := NewService(repo, nil, minimalUserConfig(), &stubOutbox{}, fc)
+	svc := NewService(repo, nil, minimalUserConfig(), &stubOutbox{}, fc, nil)
 
 	ctx := context.Background()
 	userID := uuid.New()
@@ -506,7 +506,7 @@ func TestGetProfile_SF_ErrorPropagates(t *testing.T) {
 	svc := NewService(
 		&errProfileRepo{wantErr: wantErr},
 		nil, minimalUserConfig(), &stubOutbox{}, &cachetest.ErrCache{},
-	)
+		nil)
 
 	ctx := context.Background()
 	userID := uuid.New()
@@ -542,7 +542,7 @@ func TestGetProfile_SF_ErrorPropagates(t *testing.T) {
 func TestGetProfile_SF_DistinctUsersIndependent(t *testing.T) {
 	fc := cachetest.NewFakeCache()
 	repo := &concurrentCountingProfileRepo{}
-	svc := NewService(repo, nil, minimalUserConfig(), &stubOutbox{}, fc)
+	svc := NewService(repo, nil, minimalUserConfig(), &stubOutbox{}, fc, nil)
 
 	ctx := context.Background()
 	userID1 := uuid.New()
@@ -568,7 +568,7 @@ func TestGetProfile_SF_DistinctUsersIndependent(t *testing.T) {
 func TestGetProfile_SF_VerifiedGenderIsolation(t *testing.T) {
 	fc := cachetest.NewFakeCache()
 	repo := &concurrentCountingProfileRepo{}
-	svc := NewService(repo, nil, minimalUserConfig(), &stubOutbox{}, fc)
+	svc := NewService(repo, nil, minimalUserConfig(), &stubOutbox{}, fc, nil)
 
 	ctx := context.Background()
 	userID := uuid.New()
