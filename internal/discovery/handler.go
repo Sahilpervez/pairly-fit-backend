@@ -1,12 +1,21 @@
 package discovery
 
 import (
+	"errors"
+	"fmt"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/pairly/fit-backend/internal/platform/httpx"
 	"github.com/pairly/fit-backend/internal/platform/validator"
+)
+
+// HTTP projections of the service sentinels. Distinct error.code strings so the
+// client can branch without parsing messages.
+var (
+	errPremiumRequiredHTTP    = httpx.Coded("premium_required", fmt.Errorf("%w: premium subscription required", httpx.ErrForbidden))
+	errBoostAlreadyActiveHTTP = httpx.Coded("boost_already_active", fmt.Errorf("%w: a boost is already active", httpx.ErrConflict))
 )
 
 // Handler exposes discovery endpoints via Gin.
@@ -151,14 +160,15 @@ func (h *Handler) swipe(c *gin.Context) {
 	httpx.OK(c, resp)
 }
 
-// whoLikedMe is a premium stub.
+// whoLikedMe lists unanswered inbound likes (premium only).
 //
 // @Summary Who liked me
-// @Description Premium feature showing users who liked the current user
+// @Description Users who liked or superliked the caller and whom the caller has not swiped on yet. Premium only.
 // @Tags discovery
 // @Produce json
 // @Security BearerAuth
 // @Success 200 {object} []DiscoveryCard
+// @Failure 403 {object} httpx.AppError "premium_required"
 // @Router /discovery/who-liked-me [get]
 func (h *Handler) whoLikedMe(c *gin.Context) {
 	userIDStr, _ := c.Get("userID")
@@ -170,6 +180,10 @@ func (h *Handler) whoLikedMe(c *gin.Context) {
 
 	cards, err := h.svc.WhoLikedMe(c.Request.Context(), viewerID)
 	if err != nil {
+		if errors.Is(err, ErrPremiumRequired) {
+			httpx.WriteError(c, errPremiumRequiredHTTP)
+			return
+		}
 		httpx.WriteError(c, err)
 		return
 	}
@@ -186,6 +200,8 @@ func (h *Handler) whoLikedMe(c *gin.Context) {
 // @Security BearerAuth
 // @Param request body BoostRequest true "Boost kind"
 // @Success 200 {object} map[string]string
+// @Failure 403 {object} httpx.AppError "premium_required"
+// @Failure 409 {object} httpx.AppError "boost_already_active"
 // @Failure 422 {object} httpx.AppError
 // @Router /discovery/boost [post]
 func (h *Handler) activateBoost(c *gin.Context) {
@@ -207,11 +223,14 @@ func (h *Handler) activateBoost(c *gin.Context) {
 	}
 
 	if err := h.svc.ActivateBoost(c.Request.Context(), viewerID, req); err != nil {
-		switch err {
-		case ErrPremiumRequired:
-			httpx.WriteError(c, httpx.ErrForbidden)
-		case ErrNoActiveBoost:
-			httpx.WriteError(c, httpx.ErrConflict)
+		switch {
+		case errors.Is(err, ErrPremiumRequired):
+			httpx.WriteError(c, errPremiumRequiredHTTP)
+		case errors.Is(err, ErrBoostAlreadyActive):
+			// GAPS #11: this used to answer with ErrNoActiveBoost, whose
+			// message ("no active boost") said the exact opposite of what
+			// happened.
+			httpx.WriteError(c, errBoostAlreadyActiveHTTP)
 		default:
 			httpx.WriteError(c, err)
 		}

@@ -206,8 +206,10 @@ func main() {
 	moderationSvc := moderation.NewService(moderationRepo)
 	authSvc := auth.NewService(authRepo, jwt, supabaseJWT, cfg, faceVerif, emailer, fbVerif, outboxSvc, database, cacheClient)
 	userSvc := user.NewService(userRepo, blob, cfg, outboxSvc, cacheClient, authChecker)
-	eventSvc := event.NewService(eventRepo, cfg.QR.HMACSecret)
+	// qrSvc is built before eventSvc: internal/qr owns the meetups table and
+	// event delegates to it through eventMeetupAdapter (GAPS #10).
 	qrSvc := qr.NewService(qrRepo, cfg.QR.HMACSecret)
+	eventSvc := event.NewService(eventRepo, eventMeetupAdapter{qr: qrSvc})
 	subscriptionSvc := subscription.NewService(subscriptionRepo, cfg, slogger, cacheClient)
 	// discoveryUsers is constructed after subscriptionSvc so IsPremium enrichment is in scope.
 	discoveryUsers := &discoveryUserAdapter{inner: userRepo, sub: subscriptionSvc}
@@ -360,6 +362,42 @@ func checkMigrations(database *gorm.DB, slogger *slog.Logger) {
 		os.Exit(1)
 	default:
 		slogger.Info("migrations preflight ok", "version", mig.Version)
+	}
+}
+
+// eventMeetupAdapter satisfies event.MeetupService by forwarding to
+// *qr.Service, the sole owner of the meetups table, and translating qr.Meetup
+// into event's own response DTO. This is the rule #1 boundary that lets
+// internal/event use meetups without importing internal/qr (GAPS #10).
+type eventMeetupAdapter struct {
+	qr *qr.Service
+}
+
+func (a eventMeetupAdapter) CreateMeetup(ctx context.Context, eventID, hostID, attendeeID uuid.UUID) (event.MeetupResponse, error) {
+	m, err := a.qr.CreateMeetup(ctx, eventID, hostID, attendeeID)
+	if err != nil {
+		return event.MeetupResponse{}, err
+	}
+	return toEventMeetupResponse(m), nil
+}
+
+func (a eventMeetupAdapter) GetMeetupForAttendee(ctx context.Context, eventID, attendeeID uuid.UUID) (event.MeetupResponse, error) {
+	m, err := a.qr.GetMeetupForAttendee(ctx, eventID, attendeeID)
+	if err != nil {
+		return event.MeetupResponse{}, err
+	}
+	return toEventMeetupResponse(m), nil
+}
+
+func toEventMeetupResponse(m *qr.Meetup) event.MeetupResponse {
+	return event.MeetupResponse{
+		ID:          m.ID,
+		EventID:     m.EventID,
+		HostID:      m.HostID,
+		AttendeeID:  m.AttendeeID,
+		QRToken:     m.QRToken,
+		QRExpiresAt: m.QRExpiresAt,
+		VerifiedAt:  m.VerifiedAt,
 	}
 }
 

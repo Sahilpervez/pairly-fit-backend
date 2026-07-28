@@ -1,0 +1,81 @@
+name: Go CI
+
+# GAPS #7: until this existed, `make test` and `make lint` never ran
+# automatically — .github/workflows held only the Supabase migration job, so a
+# regression could only be caught by someone running the suite locally.
+#
+# No database is provisioned on purpose. Every test in this repo uses
+# hand-rolled fake repos (see internal/booking/service_test.go for the house
+# style) and never opens a connection, so the suite is hermetic. If a
+# real-Postgres integration suite is added later, give it its own job with a
+# postgres service container rather than slowing this one down.
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: go-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    name: build + test (-race)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: go build
+        run: go build ./...
+
+      # vet also type-checks _test.go files, which `go build` does not.
+      - name: go vet
+        run: go vet ./...
+
+      # -race is mandatory in this repo (see CLAUDE.md "Commands").
+      - name: go test -race
+        run: go test ./... -race
+
+      - name: gofmt check (changed files only)
+        run: |
+          # The tree is not fully gofmt-clean historically; gate only the files
+          # this push/PR touches so CI does not fail on pre-existing drift.
+          base='${{ github.event.pull_request.base.sha }}'
+          if [ -z "$base" ]; then base="${{ github.event.before }}"; fi
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
+            echo "no usable base ref; skipping"
+            exit 0
+          fi
+          files=$(git diff --name-only --diff-filter=ACMR "$base" HEAD -- '*.go' || true)
+          [ -z "$files" ] && { echo "no Go files changed"; exit 0; }
+          unformatted=$(gofmt -l $files)
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt needed for:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+  lint:
+    name: golangci-lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: golangci/golangci-lint-action@v6
+        with:
+          version: v2.12.1
+          args: ./... --timeout=5m

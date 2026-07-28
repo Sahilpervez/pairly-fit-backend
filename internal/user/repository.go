@@ -210,7 +210,7 @@ func (r *PGRepository) SetWorkoutTimings(ctx context.Context, userID uuid.UUID, 
 func (r *PGRepository) GetWorkoutTimings(ctx context.Context, userID uuid.UUID) ([]string, error) {
 	var slots []string
 	if err := r.db.WithContext(ctx).
-		Table("user_workout_timings").
+		Table("workout_timings").
 		Where("user_id = ?", userID).
 		Pluck("slot", &slots).Error; err != nil {
 		return nil, fmt.Errorf("getting workout timings: %w", err)
@@ -237,7 +237,7 @@ func (r *PGRepository) SetFitnessGoals(ctx context.Context, userID uuid.UUID, go
 func (r *PGRepository) GetFitnessGoals(ctx context.Context, userID uuid.UUID) ([]string, error) {
 	var goals []string
 	if err := r.db.WithContext(ctx).
-		Table("user_fitness_goals").
+		Table("fitness_goals").
 		Where("user_id = ?", userID).
 		Pluck("goal_slug", &goals).Error; err != nil {
 		return nil, fmt.Errorf("getting fitness goals: %w", err)
@@ -303,7 +303,7 @@ func (r *PGRepository) GetPublicProfile(ctx context.Context, viewerID, targetID 
 
 	var timings []string
 	if err := r.db.WithContext(ctx).
-		Table("user_workout_timings").
+		Table("workout_timings").
 		Where("user_id = ?", targetID).
 		Pluck("slot", &timings).Error; err != nil {
 		return nil, fmt.Errorf("getting workout timings: %w", err)

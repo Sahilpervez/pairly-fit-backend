@@ -14,6 +14,10 @@ import (
 // TestSentinels_StatusAndCode is a table test over every event sentinel,
 // asserting the HTTP status and machine-readable code httpx.WriteError
 // produces for each — the error-code contract mobile binds to (B1).
+//
+// The meetup-shaped codes (meetup_not_found, qr_expired,
+// meetup_already_verified) are asserted in internal/qr's equivalent table:
+// that package owns them outright now (GAPS #10).
 func TestSentinels_StatusAndCode(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -27,9 +31,6 @@ func TestSentinels_StatusAndCode(t *testing.T) {
 		{"ErrAlreadyJoined", ErrAlreadyJoined, 409, "already_joined"},
 		{"ErrNotHost", ErrNotHost, 403, "not_event_host"},
 		{"ErrEventCancelled", ErrEventCancelled, 409, "event_cancelled"},
-		{"ErrMeetupNotFound", ErrMeetupNotFound, 404, "meetup_not_found"},
-		{"ErrQRExpired", ErrQRExpired, 410, "qr_expired"},
-		{"ErrAlreadyVerified", ErrAlreadyVerified, 409, "meetup_already_verified"},
 	}
 
 	for _, tc := range cases {

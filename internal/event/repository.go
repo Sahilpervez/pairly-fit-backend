@@ -35,11 +35,6 @@ type EventRepository interface {
 	UpdateParticipantStatus(ctx context.Context, eventID, userID, hostID uuid.UUID, status string) error
 	UpdateEventStatus(ctx context.Context, eventID, hostID uuid.UUID, status string) error
 	GetEventHost(ctx context.Context, eventID uuid.UUID) (uuid.UUID, error)
-	GetMeetupByQRToken(ctx context.Context, token string) (*Meetup, error)
-	CreateMeetup(ctx context.Context, meetup *Meetup) error
-	GetMeetup(ctx context.Context, meetupID uuid.UUID) (*Meetup, error)
-	GetMeetupByEventAndAttendee(ctx context.Context, eventID, attendeeID uuid.UUID) (*Meetup, error)
-	VerifyMeetup(ctx context.Context, meetupID uuid.UUID) error
 	ListParticipants(ctx context.Context, eventID uuid.UUID, statuses []string) ([]ParticipantRow, error)
 	JoinedEventIDs(ctx context.Context, eventIDs []uuid.UUID, userID uuid.UUID) ([]uuid.UUID, error)
 }
@@ -193,55 +188,6 @@ func (r *PGRepository) GetEventHost(ctx context.Context, eventID uuid.UUID) (uui
 	return e.HostID, nil
 }
 
-func (r *PGRepository) GetMeetupByQRToken(ctx context.Context, token string) (*Meetup, error) {
-	var m Meetup
-	err := r.db.WithContext(ctx).Where("qr_token = ?", token).First(&m).Error
-	if err != nil {
-		if err == gorm.ErrRecordNotFound {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return &m, nil
-}
-
-func (r *PGRepository) CreateMeetup(ctx context.Context, meetup *Meetup) error {
-	return r.db.WithContext(ctx).Create(meetup).Error
-}
-
-func (r *PGRepository) GetMeetup(ctx context.Context, meetupID uuid.UUID) (*Meetup, error) {
-	var m Meetup
-	err := r.db.WithContext(ctx).Where("id = ?", meetupID).First(&m).Error
-	if err != nil {
-		if err == gorm.ErrRecordNotFound {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return &m, nil
-}
-
-func (r *PGRepository) GetMeetupByEventAndAttendee(ctx context.Context, eventID, attendeeID uuid.UUID) (*Meetup, error) {
-	var m Meetup
-	err := r.db.WithContext(ctx).
-		Where("event_id = ? AND attendee_id = ?", eventID, attendeeID).
-		First(&m).Error
-	if err != nil {
-		if err == gorm.ErrRecordNotFound {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return &m, nil
-}
-
-func (r *PGRepository) VerifyMeetup(ctx context.Context, meetupID uuid.UUID) error {
-	return r.db.WithContext(ctx).
-		Model(&Meetup{}).
-		Where("id = ? AND verified_at IS NULL", meetupID).
-		Update("verified_at", time.Now()).Error
-}
-
 // ListParticipants returns event_participants joined with profiles (display
 // name) and photos (primary photo, position=0), filtered to non-deleted
 // users. statuses is an optional allow-list; empty/nil means "all statuses"
@@ -276,13 +222,7 @@ func (r *PGRepository) ListParticipants(ctx context.Context, eventID uuid.UUID, 
 
 	out := make([]ParticipantRow, len(rows))
 	for i, rw := range rows {
-		out[i] = ParticipantRow{
-			UserID:      rw.UserID,
-			Status:      rw.Status,
-			JoinedAt:    rw.JoinedAt,
-			DisplayName: rw.DisplayName,
-			PhotoURL:    rw.PhotoURL,
-		}
+		out[i] = ParticipantRow(rw)
 	}
 	return out, nil
 }

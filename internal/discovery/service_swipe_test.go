@@ -31,6 +31,7 @@ type fakeDiscoveryRepo struct {
 	getBoost                func(ctx context.Context, userID uuid.UUID) (*Boost, error)
 	createBoost             func(ctx context.Context, boost *Boost) error
 	listCandidates          func(ctx context.Context, viewerID uuid.UUID, q CandidateQuery) ([]CandidateRow, error)
+	listLikedBy             func(ctx context.Context, viewerID uuid.UUID, limit int) ([]CandidateRow, error)
 	getActiveBoostedUserIDs func(ctx context.Context) ([]uuid.UUID, error)
 }
 
@@ -121,6 +122,13 @@ func (r *fakeDiscoveryRepo) CreateBoost(ctx context.Context, boost *Boost) error
 func (r *fakeDiscoveryRepo) ListCandidates(ctx context.Context, viewerID uuid.UUID, q CandidateQuery) ([]CandidateRow, error) {
 	if r.listCandidates != nil {
 		return r.listCandidates(ctx, viewerID, q)
+	}
+	return []CandidateRow{}, nil
+}
+
+func (r *fakeDiscoveryRepo) ListLikedBy(ctx context.Context, viewerID uuid.UUID, limit int) ([]CandidateRow, error) {
+	if r.listLikedBy != nil {
+		return r.listLikedBy(ctx, viewerID, limit)
 	}
 	return []CandidateRow{}, nil
 }

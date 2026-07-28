@@ -66,7 +66,7 @@ func (s *Server) registerMiddleware() {
 	s.router.Use(
 		middleware.Recovery(s.log),
 		middleware.RequestID(),
-		middleware.CORS(),
+		middleware.CORS(s.cfg.App.AllowedOrigins),
 		middleware.SlogRequestLogger(s.log),
 	)
 }

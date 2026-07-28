@@ -385,7 +385,7 @@ func (h *Handler) createMeetup(c *gin.Context) {
 		httpx.WriteError(c, err)
 		return
 	}
-	httpx.Created(c, toMeetupResponse(meetup))
+	httpx.Created(c, meetup)
 }
 
 // CreateMeetupRequest is the payload for creating a meetup.

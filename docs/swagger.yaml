@@ -295,6 +295,29 @@ definitions:
     required:
     - kind
     type: object
+  internal_booking.CreateFeedbackRequest:
+    properties:
+      comment:
+        maxLength: 500
+        type: string
+      rating:
+        maximum: 5
+        minimum: 1
+        type: integer
+    required:
+    - rating
+    type: object
+  internal_booking.FeedbackResponse:
+    properties:
+      booking_id:
+        type: string
+      comment:
+        type: string
+      created_at:
+        type: string
+      rating:
+        type: integer
+    type: object
   internal_booking.MeetingLinkResponse:
     properties:
       url:
@@ -337,6 +360,60 @@ definitions:
           here.
         type: string
     type: object
+  internal_coach.CoachPackageResponse:
+    properties:
+      coach_id:
+        type: string
+      created_at:
+        type: string
+      description:
+        type: string
+      id:
+        type: string
+      is_published:
+        type: boolean
+      name:
+        type: string
+      price_cents:
+        type: integer
+      sessions_per_month:
+        type: integer
+    type: object
+  internal_coach.CreateCoachPackageRequest:
+    properties:
+      description:
+        maxLength: 1000
+        type: string
+      name:
+        maxLength: 100
+        type: string
+      price_cents:
+        minimum: 0
+        type: integer
+      sessions_per_month:
+        minimum: 1
+        type: integer
+    required:
+    - name
+    - sessions_per_month
+    type: object
+  internal_coach.UpdateCoachPackageRequest:
+    properties:
+      description:
+        maxLength: 1000
+        type: string
+      is_published:
+        type: boolean
+      name:
+        maxLength: 100
+        type: string
+      price_cents:
+        minimum: 0
+        type: integer
+      sessions_per_month:
+        minimum: 1
+        type: integer
+    type: object
   internal_discovery.BoostRequest:
     properties:
       kind:
@@ -346,6 +423,15 @@ definitions:
         type: string
     required:
     - kind
+    type: object
+  internal_discovery.BoostStatusResponse:
+    properties:
+      expires_at:
+        type: string
+      id:
+        type: string
+      kind:
+        type: string
     type: object
   internal_discovery.DiscoveryCard:
     properties:
@@ -463,23 +549,21 @@ definitions:
       title:
         type: string
     type: object
-  internal_event.Meetup:
+  internal_event.MeetupResponse:
     properties:
-      attendeeID:
+      attendee_id:
         type: string
-      createdAt:
+      event_id:
         type: string
-      eventID:
-        type: string
-      hostID:
+      host_id:
         type: string
       id:
         type: string
-      qrexpiresAt:
+      qr_expires_at:
         type: string
-      qrtoken:
+      qr_token:
         type: string
-      verifiedAt:
+      verified_at:
         type: string
     type: object
   internal_match.MatchListItem:
@@ -637,6 +721,23 @@ definitions:
       user_id:
         type: string
     type: object
+  internal_nutritionist.PublicDietPlanResponse:
+    properties:
+      created_at:
+        type: string
+      description:
+        type: string
+      id:
+        type: string
+      is_published:
+        type: boolean
+      nutritionist_id:
+        type: string
+      price_cents:
+        type: integer
+      title:
+        type: string
+    type: object
   internal_nutritionist.UpdateDietPlanRequest:
     properties:
       content_url:
@@ -674,6 +775,13 @@ definitions:
       meetup_id:
         type: string
       verified_at:
+        type: string
+    type: object
+  internal_qr.QRTokenResponse:
+    properties:
+      qr_expires_at:
+        type: string
+      qr_token:
         type: string
     type: object
   internal_qr.VerifyQRRequest:
@@ -722,6 +830,25 @@ definitions:
       swipes_used:
         type: integer
     type: object
+  internal_subscription.RevenueCatEvent:
+    properties:
+      app_user_id:
+        type: string
+      expiration_at_ms:
+        type: integer
+      id:
+        description: -> Subscription.ProviderRef, so replays converge
+        type: string
+      product_id:
+        type: string
+      type:
+        type: string
+    type: object
+  internal_subscription.RevenueCatWebhookBody:
+    properties:
+      event:
+        $ref: '#/definitions/internal_subscription.RevenueCatEvent'
+    type: object
   internal_subscription.SubscriptionResponse:
     properties:
       current_period_end:
@@ -736,8 +863,6 @@ definitions:
   internal_subscription.WebhookRequest:
     properties:
       provider_ref:
-        type: string
-      signature:
         type: string
       status:
         enum:
@@ -754,7 +879,6 @@ definitions:
       user_id:
         type: string
     required:
-    - signature
     - status
     - tier
     - user_id
@@ -1531,6 +1655,60 @@ paths:
       summary: Confirm a booking
       tags:
       - booking
+  /bookings/{id}/feedback:
+    post:
+      consumes:
+      - application/json
+      description: Client-only, one per booking, booking must be completed. Rating
+        1–5.
+      parameters:
+      - description: Booking ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Feedback
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_booking.CreateFeedbackRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/internal_booking.FeedbackResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Leave feedback for a completed booking
+      tags:
+      - booking
   /bookings/{id}/meeting-link:
     get:
       description: Returns the Jitsi meeting URL for an online coach session. Non-online
@@ -1617,6 +1795,140 @@ paths:
       summary: List my bookings
       tags:
       - booking
+  /coaches/{id}/packages:
+    get:
+      description: Published packages only. Always 200 []; never 404, even for a nonexistent
+        coach id.
+      parameters:
+      - description: Coach ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: '{"data": []CoachPackageResponse}'
+          schema:
+            type: object
+      security:
+      - BearerAuth: []
+      summary: List a coach's published packages
+      tags:
+      - coach
+  /coaches/me/packages:
+    get:
+      description: Coach-only. Includes unpublished packages.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: '{"data": []CoachPackageResponse}'
+          schema:
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: List my own packages
+      tags:
+      - coach
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Package
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_coach.CreateCoachPackageRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/internal_coach.CoachPackageResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Create a training package
+      tags:
+      - coach
+  /coaches/me/packages/{package_id}:
+    delete:
+      description: Idempotent — 204 regardless of whether the package existed or was
+        owned by the caller.
+      parameters:
+      - description: Package ID
+        in: path
+        name: package_id
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Delete a training package
+      tags:
+      - coach
+    patch:
+      consumes:
+      - application/json
+      description: 404 (not 403) when package_id doesn't exist or isn't owned by the
+        caller.
+      parameters:
+      - description: Package ID
+        in: path
+        name: package_id
+        required: true
+        type: string
+      - description: Fields to update
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_coach.UpdateCoachPackageRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_coach.CoachPackageResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Update a training package
+      tags:
+      - coach
   /conversations/{id}/attachments/presign:
     post:
       consumes:
@@ -1857,6 +2169,25 @@ paths:
       tags:
       - nutritionist
   /discovery/boost:
+    get:
+      description: Returns the active boost (kind, expires_at) or 404 when none is
+        active.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_discovery.BoostStatusResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Get my active boost status
+      tags:
+      - discovery
     post:
       consumes:
       - application/json
@@ -1877,6 +2208,14 @@ paths:
             additionalProperties:
               type: string
             type: object
+        "403":
+          description: premium_required
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "409":
+          description: boost_already_active
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
         "422":
           description: Unprocessable Entity
           schema:
@@ -1966,7 +2305,8 @@ paths:
       - discovery
   /discovery/who-liked-me:
     get:
-      description: Premium feature showing users who liked the current user
+      description: Users who liked or superliked the caller and whom the caller has
+        not swiped on yet. Premium only.
       produces:
       - application/json
       responses:
@@ -1976,6 +2316,10 @@ paths:
             items:
               $ref: '#/definitions/internal_discovery.DiscoveryCard'
             type: array
+        "403":
+          description: premium_required
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
       security:
       - BearerAuth: []
       summary: Who liked me
@@ -1983,7 +2327,8 @@ paths:
       - discovery
   /events:
     get:
-      description: Returns events filtered by sport, kind, location, and time range
+      description: Returns events filtered by sport, kind, location, time range, and
+        host
       parameters:
       - description: Filter by sport
         in: query
@@ -2013,7 +2358,15 @@ paths:
         in: query
         name: to
         type: string
-      - description: Number of results
+      - description: Filter by host user id
+        in: query
+        name: host_id
+        type: string
+      - description: Shorthand for host_id=<caller>
+        in: query
+        name: mine
+        type: boolean
+      - description: Number of results (default 20, max 50)
         in: query
         name: limit
         type: integer
@@ -2025,11 +2378,10 @@ paths:
       - application/json
       responses:
         "200":
-          description: OK
+          description: '{"data": []EventResponse, "meta": {"limit": int, "offset":
+            int}}'
           schema:
-            items:
-              $ref: '#/definitions/internal_event.EventResponse'
-            type: array
+            type: object
       security:
       - BearerAuth: []
       summary: List events
@@ -2097,6 +2449,14 @@ paths:
         name: id
         required: true
         type: string
+      - description: Viewer latitude, for distance_km
+        in: query
+        name: lat
+        type: number
+      - description: Viewer longitude, for distance_km
+        in: query
+        name: lng
+        type: number
       produces:
       - application/json
       responses:
@@ -2157,7 +2517,7 @@ paths:
         "201":
           description: Created
           schema:
-            $ref: '#/definitions/internal_event.Meetup'
+            $ref: '#/definitions/internal_event.MeetupResponse'
         "403":
           description: Forbidden
           schema:
@@ -2165,6 +2525,57 @@ paths:
       security:
       - BearerAuth: []
       summary: Create meetup
+      tags:
+      - events
+  /events/{id}/meetups/me:
+    get:
+      description: 'Attendee-scoped: returns the caller''s meetup, or 404 meetup_not_found.'
+      parameters:
+      - description: Event ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_event.MeetupResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: Get my meetup for an event
+      tags:
+      - events
+  /events/{id}/participants:
+    get:
+      description: Host sees all statuses; non-host sees only accepted. Empty array,
+        never 404.
+      parameters:
+      - description: Event ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: '{"data": []ParticipantResponse}'
+          schema:
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: List event participants
       tags:
       - events
   /events/{id}/participants/{user_id}/accept:
@@ -2280,7 +2691,10 @@ paths:
       - matches
   /meetups/{id}/qr:
     get:
-      description: Returns a PNG QR code image for the meetup
+      description: |-
+        Returns {qr_token, qr_expires_at} as JSON. The token is also echoed in the
+        X-QR-Token response header for the shipped client, which renders the QR
+        client-side and reads only that header.
       parameters:
       - description: Meetup ID
         in: path
@@ -2288,12 +2702,12 @@ paths:
         required: true
         type: string
       produces:
-      - image/png
+      - application/json
       responses:
         "200":
-          description: PNG image
+          description: OK
           schema:
-            type: file
+            $ref: '#/definitions/internal_qr.QRTokenResponse'
         "403":
           description: Forbidden
           schema:
@@ -2304,7 +2718,7 @@ paths:
             $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
       security:
       - BearerAuth: []
-      summary: Get meetup QR image
+      summary: Get meetup QR payload
       tags:
       - meetups
   /meetups/verify:
@@ -2464,6 +2878,42 @@ paths:
       security:
       - BearerAuth: []
       summary: Get nutritionist detail
+      tags:
+      - nutritionist
+  /nutritionists/{id}/diet-plans:
+    get:
+      description: Any authed role. Published plans only; content_url is never included.
+        404 for unknown nutritionist, empty array for none.
+      parameters:
+      - description: Nutritionist user ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/internal_nutritionist.PublicDietPlanResponse'
+            type: array
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      security:
+      - BearerAuth: []
+      summary: List a nutritionist's published diet plans
       tags:
       - nutritionist
   /nutritionists/me:
@@ -2725,11 +3175,19 @@ paths:
     post:
       consumes:
       - application/json
-      description: Receives subscription lifecycle events from the payment provider.
-        Validates the shared-secret signature, then convergently upserts the subscription
-        row. Returns 200 on every successful apply including replays (idempotent,
-        no 409). Bad signature → 400.
+      description: |-
+        Receives subscription lifecycle events from the payment provider. Verifies
+        HMAC-SHA256(raw_body, secret) against the X-Pairly-Signature header, then
+        convergently upserts the subscription row. Returns 200 on every successful
+        apply including replays (idempotent, no 409). Unconfigured secret → 503.
+        Missing/malformed signature or MAC mismatch → 400 (not 401 — the caller is
+        unauthenticated by design; 401 would invite a credential retry).
       parameters:
+      - description: hex(HMAC-SHA256(body, secret))
+        in: header
+        name: X-Pairly-Signature
+        required: true
+        type: string
       - description: Webhook payload
         in: body
         name: body
@@ -2751,11 +3209,57 @@ paths:
           description: Unprocessable Entity
           schema:
             $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
-        "500":
-          description: Internal Server Error
+        "503":
+          description: Service Unavailable
           schema:
             $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
       summary: Subscription webhook
+      tags:
+      - subscription
+  /subscriptions/webhook/revenuecat:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        Receives RevenueCat subscription lifecycle events. Auth is a constant-time
+        compare of the Authorization header against REVENUECAT_AUTH_HEADER (RevenueCat
+        does not sign bodies). event.app_user_id is our backend user UUID. Unrecognized
+        event types and unmapped product_ids respond 200 (never retry-provoking).
+        Unconfigured header → 503.
+      parameters:
+      - description: Static shared secret configured in the RevenueCat dashboard
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: RevenueCat event envelope
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_subscription.RevenueCatWebhookBody'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError'
+      summary: RevenueCat webhook
       tags:
       - subscription
   /users/me:

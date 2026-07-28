@@ -40,7 +40,7 @@ func (s *SupabaseStore) PresignedUpload(ctx context.Context, key string, content
 	if err != nil {
 		return UploadResult{}, fmt.Errorf("requesting presigned url: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
@@ -87,7 +87,7 @@ func (s *SupabaseStore) Delete(ctx context.Context, key string) error {
 	if err != nil {
 		return fmt.Errorf("deleting object: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
 		body, _ := io.ReadAll(resp.Body)

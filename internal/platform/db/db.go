@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"time"
@@ -12,7 +13,7 @@ import (
 
 func New(dsn string, log *slog.Logger) (*gorm.DB, error) {
 	var level gormlogger.LogLevel
-	if log.Enabled(nil, slog.LevelDebug) {
+	if log.Enabled(context.Background(), slog.LevelDebug) {
 		level = gormlogger.Info
 	} else {
 		level = gormlogger.Warn

@@ -401,12 +401,7 @@ func (s *Service) GetInterestsAll(ctx context.Context) ([]InterestResponse, erro
 	}
 	out := make([]InterestResponse, len(interests))
 	for i, it := range interests {
-		out[i] = InterestResponse{
-			ID:       it.ID,
-			Slug:     it.Slug,
-			Label:    it.Label,
-			Category: it.Category,
-		}
+		out[i] = InterestResponse(it)
 	}
 	return out, nil
 }

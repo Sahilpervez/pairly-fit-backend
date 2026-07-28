@@ -165,9 +165,7 @@ func (s *Service) Login(ctx context.Context, req LoginRequest) (*AuthResponse, e
 		}
 	}
 
-	now := time.Now()
-	user.LastSeenAt = &now
-	if err := s.repo.UpdateUser(ctx, user); err != nil {
+	if err := s.repo.TouchLastSeen(ctx, user.ID); err != nil {
 		return nil, fmt.Errorf("updating last_seen_at: %w", err)
 	}
 
@@ -176,7 +174,7 @@ func (s *Service) Login(ctx context.Context, req LoginRequest) (*AuthResponse, e
 
 // RefreshToken takes a raw refresh token and issues a new pair.
 func (s *Service) RefreshToken(ctx context.Context, rawToken string, ip, ua string) (*AuthResponse, error) {
-	h := sha256Hash(rawToken)
+	h := HashRefreshToken(rawToken, s.cfg.JWT.RefreshPepper)
 	tokenRecord, err := s.repo.FindRefreshTokenByHash(ctx, h)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
@@ -199,7 +197,7 @@ func (s *Service) RefreshToken(ctx context.Context, rawToken string, ip, ua stri
 		return nil, fmt.Errorf("finding user: %w", err)
 	}
 
-	newRaw, newHash, err := GenerateRefreshToken()
+	newRaw, newHash, err := GenerateRefreshToken(s.cfg.JWT.RefreshPepper)
 	if err != nil {
 		return nil, fmt.Errorf("generating new refresh token: %w", err)
 	}
@@ -224,7 +222,6 @@ func (s *Service) RefreshToken(ctx context.Context, rawToken string, ip, ua stri
 		user.ID,
 		domain.Role(user.Role),
 		user.VerifiedGender == string(domain.GenderMale) || user.VerifiedGender == string(domain.GenderFemale),
-		string(domain.TierFree),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("signing access token: %w", err)
@@ -246,7 +243,7 @@ func (s *Service) RefreshToken(ctx context.Context, rawToken string, ip, ua stri
 
 // Logout revokes the presented refresh token.
 func (s *Service) Logout(ctx context.Context, rawToken string) error {
-	h := sha256Hash(rawToken)
+	h := HashRefreshToken(rawToken, s.cfg.JWT.RefreshPepper)
 	tokenRecord, err := s.repo.FindRefreshTokenByHash(ctx, h)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
@@ -270,7 +267,7 @@ func (s *Service) OAuthLogin(ctx context.Context, provider string, req OAuthRequ
 	case "google":
 		claims, err = VerifyGoogleToken(ctx, req.IDToken, s.cfg.OAuth.GoogleClientIDs)
 	case "apple":
-		claims, err = VerifyAppleToken(ctx, req.IDToken, s.cfg.OAuth.AppleClientIDs, s.cfg.OAuth.AppleTeamID, s.cfg.OAuth.AppleKeyID, s.cfg.OAuth.ApplePrivateKey)
+		claims, err = VerifyAppleToken(ctx, req.IDToken, s.cfg.OAuth.AppleClientIDs)
 	default:
 		return nil, ErrBadRequest
 	}
@@ -323,7 +320,6 @@ func (s *Service) VerifyFaceScan(ctx context.Context, userID uuid.UUID, req Face
 		user.ID,
 		domain.Role(user.Role),
 		true,
-		string(domain.TierFree),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("signing access token: %w", err)
@@ -371,7 +367,7 @@ func (s *Service) Me(ctx context.Context, userID uuid.UUID) (*User, bool, error)
 // issueTokens creates a new access + refresh token pair for a user,
 // enqueues user.upsert in a single transaction (B2+), and sets auth_mode.
 func (s *Service) issueTokens(ctx context.Context, user *User, authMode string) (*AuthResponse, error) {
-	raw, hash, err := GenerateRefreshToken()
+	raw, hash, err := GenerateRefreshToken(s.cfg.JWT.RefreshPepper)
 	if err != nil {
 		return nil, fmt.Errorf("generating refresh token: %w", err)
 	}
@@ -406,7 +402,7 @@ func (s *Service) issueTokens(ctx context.Context, user *User, authMode string) 
 
 		var signErr error
 		genderVerified := user.VerifiedGender == string(domain.GenderMale) || user.VerifiedGender == string(domain.GenderFemale)
-		accessToken, _, signErr = s.jwt.SignAccessToken(user.ID, domain.Role(user.Role), genderVerified, string(domain.TierFree))
+		accessToken, _, signErr = s.jwt.SignAccessToken(user.ID, domain.Role(user.Role), genderVerified)
 		return signErr
 	}
 

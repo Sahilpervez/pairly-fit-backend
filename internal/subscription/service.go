@@ -197,10 +197,10 @@ func (s *Service) HandleRevenueCatWebhook(ctx context.Context, userID uuid.UUID,
 		// UpsertFromWebhook always overwrites tier unconditionally, so we must
 		// read the current value and write it straight back. See Decision D1-3.
 		existing, gerr := s.repo.GetNewestByUser(ctx, userID)
-		switch {
-		case gerr == nil:
+		switch gerr {
+		case nil:
 			tier = existing.Tier
-		case gerr == ErrNotFound:
+		case ErrNotFound:
 			tier = string(domain.TierFree)
 		default:
 			return false, fmt.Errorf("looking up current tier for revenuecat %s event: %w", eventType, gerr)

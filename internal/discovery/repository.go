@@ -2,10 +2,12 @@ package discovery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/lib/pq"
 	"github.com/pairly/fit-backend/internal/domain"
 	"github.com/pairly/fit-backend/internal/outbox"
@@ -17,8 +19,6 @@ type DiscoveryRepository interface {
 	RecordSwipe(ctx context.Context, swipe *Swipe) error
 	HasSwiped(ctx context.Context, swiperID, targetID uuid.UUID) (bool, error)
 	FindReverseSwipe(ctx context.Context, swiperID, targetID uuid.UUID, actions []string) (*Swipe, error)
-	GetDailyQuota(ctx context.Context, userID uuid.UUID, day time.Time) (*DailyQuota, error)
-	IncrementSwipes(ctx context.Context, userID uuid.UUID, day time.Time, isSuperlike bool) error
 	FindMatch(ctx context.Context, userAID, userBID uuid.UUID) (*Match, error)
 	CreateMatch(ctx context.Context, match *Match) error
 	// CreateMatchWithOutbox inserts the match row and an outbox event atomically
@@ -27,12 +27,12 @@ type DiscoveryRepository interface {
 	// the match row and the Supabase provisioning payload.
 	// userAID and userBID are the canonically-ordered participant IDs.
 	CreateMatchWithOutbox(
-		ctx      context.Context,
-		match    *Match,
-		convID   uuid.UUID,
+		ctx context.Context,
+		match *Match,
+		convID uuid.UUID,
 		enqueuer OutboxEnqueuer,
-		userAID  uuid.UUID,
-		userBID  uuid.UUID,
+		userAID uuid.UUID,
+		userBID uuid.UUID,
 	) error
 	// TryConsumeQuota atomically checks and consumes quota for the swipe path.
 	// In the PGRepository stub, this returns (true, &DailyQuota{IsPremium: true}, nil).
@@ -41,6 +41,10 @@ type DiscoveryRepository interface {
 	GetBoost(ctx context.Context, userID uuid.UUID) (*Boost, error)
 	CreateBoost(ctx context.Context, boost *Boost) error
 	ListCandidates(ctx context.Context, viewerID uuid.UUID, q CandidateQuery) ([]CandidateRow, error)
+	// ListLikedBy returns profiles of users who liked/superliked viewerID and
+	// whom viewerID has not swiped on yet (so matches, which require a
+	// reciprocal swipe, are excluded by construction). Powers WhoLikedMe.
+	ListLikedBy(ctx context.Context, viewerID uuid.UUID, limit int) ([]CandidateRow, error)
 	GetActiveBoostedUserIDs(ctx context.Context) ([]uuid.UUID, error)
 }
 
@@ -87,8 +91,18 @@ func NewPGRepository(db *gorm.DB) *PGRepository {
 
 var _ DiscoveryRepository = (*PGRepository)(nil)
 
+// RecordSwipe inserts a swipe row. swipes has UNIQUE(swiper_id, target_id), so
+// a duplicate is a race between two concurrent identical swipes (the common
+// double-tap case) — both can pass the HasSwiped read, and only one insert
+// wins. Translating pg 23505 to ErrAlreadySwiped turns the loser into a 409
+// instead of a 500 (GAPS #6). The quota unit the loser burned is not refunded;
+// losing one swipe on a double-tap is acceptable, a duplicate row is not.
 func (r *PGRepository) RecordSwipe(ctx context.Context, swipe *Swipe) error {
 	if err := r.db.WithContext(ctx).Create(swipe).Error; err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return ErrAlreadySwiped
+		}
 		return err
 	}
 	return nil
@@ -118,40 +132,6 @@ func (r *PGRepository) FindReverseSwipe(ctx context.Context, swiperID, targetID 
 		return nil, err
 	}
 	return &swipe, nil
-}
-
-func (r *PGRepository) GetDailyQuota(ctx context.Context, userID uuid.UUID, day time.Time) (*DailyQuota, error) {
-	startOfDay := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC)
-	endOfDay := startOfDay.Add(24 * time.Hour)
-
-	type result struct {
-		TotalSwipes     int64
-		TotalSuperlikes int64
-	}
-
-	var res result
-	err := r.db.WithContext(ctx).
-		Model(&Swipe{}).
-		Select("COUNT(*) as total_swipes, SUM(CASE WHEN action = 'superlike' THEN 1 ELSE 0 END) as total_superlikes").
-		Where("swiper_id = ? AND created_at >= ? AND created_at < ?", userID, startOfDay, endOfDay).
-		Scan(&res).Error
-	if err != nil {
-		return nil, err
-	}
-
-	return &DailyQuota{
-		Swipes:     int(res.TotalSwipes),
-		Superlikes: int(res.TotalSuperlikes),
-	}, nil
-}
-
-func (r *PGRepository) IncrementSwipes(ctx context.Context, userID uuid.UUID, day time.Time, isSuperlike bool) error {
-	// Swipes are recorded individually; this method is a no-op placeholder for quota tracking.
-	// The actual quota check is done via GetDailyQuota.
-	_ = userID
-	_ = day
-	_ = isSuperlike
-	return nil
 }
 
 // TryConsumeQuota is a stub on PGRepository. Production always uses discoveryQuotaAdapter.
@@ -215,9 +195,9 @@ func (r *PGRepository) GetActiveBoostedUserIDs(ctx context.Context) ([]uuid.UUID
 // the same UUID is used for both the matches row and the Supabase conversation
 // provisioned by the outbox worker.
 func (r *PGRepository) CreateMatchWithOutbox(
-	ctx     context.Context,
-	match   *Match,
-	convID  uuid.UUID,
+	ctx context.Context,
+	match *Match,
+	convID uuid.UUID,
 	enqueuer OutboxEnqueuer,
 	userAID uuid.UUID,
 	userBID uuid.UUID,
@@ -269,7 +249,7 @@ func (r *PGRepository) ListCandidates(ctx context.Context, viewerID uuid.UUID, q
 	}
 	if q.MaxAge != nil {
 		// To be at most MaxAge years old: birthdate > today minus (MaxAge+1) years.
-		query = query.Where("p.birthdate > ?", time.Now().AddDate(-(*q.MaxAge + 1), 0, 0))
+		query = query.Where("p.birthdate > ?", time.Now().AddDate(-(*q.MaxAge+1), 0, 0))
 	}
 	if q.WomenOnly {
 		query = query.Where("p.women_only_mode = true AND u.verified_gender = ?",
@@ -281,6 +261,36 @@ func (r *PGRepository) ListCandidates(ctx context.Context, viewerID uuid.UUID, q
 	var rows []CandidateRow
 	if err := query.Scan(&rows).Error; err != nil {
 		return nil, fmt.Errorf("listing candidates: %w", err)
+	}
+	return rows, nil
+}
+
+// ListLikedBy returns the profiles of users whose like/superlike on viewerID is
+// still unanswered. The NOT IN (viewer's swipes) clause is what keeps existing
+// matches out: a match only exists once the viewer has swiped back.
+func (r *PGRepository) ListLikedBy(ctx context.Context, viewerID uuid.UUID, limit int) ([]CandidateRow, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+
+	var rows []CandidateRow
+	err := r.db.WithContext(ctx).
+		Table("swipes s").
+		Select("p.user_id, p.display_name, p.bio, p.birthdate, p.lat, p.lng, p.fitness_level, ph.url AS photo_url").
+		Joins("JOIN profiles p ON p.user_id = s.swiper_id").
+		Joins("JOIN users u ON u.id = p.user_id").
+		Joins("LEFT JOIN LATERAL (SELECT url FROM photos WHERE user_id = p.user_id ORDER BY is_primary DESC, position ASC LIMIT 1) ph ON true").
+		Where("s.target_id = ?", viewerID).
+		Where("s.action IN ?", []string{"like", "superlike"}).
+		Where("u.is_banned = false AND u.deleted_at IS NULL").
+		Where("p.is_discoverable = true AND p.onboarding_completed = true").
+		Where("s.swiper_id NOT IN (?)",
+			r.db.Table("swipes").Select("target_id").Where("swiper_id = ?", viewerID)).
+		Order("s.created_at DESC").
+		Limit(limit).
+		Scan(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("listing inbound likes: %w", err)
 	}
 	return rows, nil
 }

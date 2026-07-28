@@ -66,7 +66,7 @@ func (c *Client) UpsertChatUser(ctx context.Context, payload outbox.UserUpsertPa
 	if err != nil {
 		return fmt.Errorf("supabase upsert chat_user: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.ReadAll(resp.Body) // drain body for connection reuse
 
 	// 200, 201, 204 are all success for PostgREST upsert.
@@ -118,7 +118,7 @@ func (c *Client) CreateConversationDM(ctx context.Context, payload outbox.Conver
 	if err != nil {
 		return fmt.Errorf("supabase create conversation dm: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.ReadAll(resp.Body) // drain body for connection reuse
 
 	if resp.StatusCode >= 500 {
@@ -166,7 +166,7 @@ func (c *Client) CreateConversationCoachDM(ctx context.Context, payload outbox.C
 	if err != nil {
 		return fmt.Errorf("supabase create conversation coach_dm: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.ReadAll(resp.Body) // drain body for connection reuse
 
 	if resp.StatusCode >= 500 {
@@ -211,7 +211,7 @@ func (c *Client) ArchiveConversation(ctx context.Context, conversationID uuid.UU
 	if err != nil {
 		return fmt.Errorf("supabase archive conversation: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.ReadAll(resp.Body) // drain body for connection reuse
 
 	if resp.StatusCode >= 500 {
@@ -248,7 +248,7 @@ func (c *Client) SoftDeleteChatUser(ctx context.Context, userID uuid.UUID) error
 	if err != nil {
 		return fmt.Errorf("supabase soft delete chat_user: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.ReadAll(resp.Body) // drain body for connection reuse
 
 	if resp.StatusCode >= 500 {
@@ -289,7 +289,7 @@ func (c *Client) IsPresent(ctx context.Context, conversationID, userID uuid.UUID
 	if err != nil {
 		return false, fmt.Errorf("supabase is_present: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -334,7 +334,7 @@ func (c *Client) GetConversationParticipants(ctx context.Context, conversationID
 	if err != nil {
 		return nil, fmt.Errorf("supabase get_participants: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -408,7 +408,7 @@ func (c *Client) CreatePresignedUploadURL(
 	if err != nil {
 		return "", "", fmt.Errorf("supabase presign upload: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -451,7 +451,7 @@ func (c *Client) Ping(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("supabase ping: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 500 {
 		return fmt.Errorf("supabase unhealthy: status %d", resp.StatusCode)
 	}

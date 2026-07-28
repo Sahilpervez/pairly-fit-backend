@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/pairly/fit-backend/internal/domain"
 	"github.com/pairly/fit-backend/internal/push"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -316,6 +317,28 @@ func TestHandleWebhook_Dispatch(t *testing.T) {
 	wantDeeplink := fmt.Sprintf("pairlyfit://conversation?conversationId=%s", payload.ConversationID)
 	assert.Equal(t, wantDeeplink, pusher.lastPayload.Data["deeplink"], "C1: deeplink must use the pairlyfit scheme with no message_id query param")
 	assert.Equal(t, payload.MessageID.String(), pusher.lastPayload.Data["message_id"], "message_id must still be present as its own Data key")
+}
+
+// TestHandleWebhook_DataKindIsNotificationKind pins the C2 invariant that chat
+// pushes used to break: Data["kind"] carried the Supabase message subtype
+// ("text") instead of the notification kind ("message") — GAPS #20.
+func TestHandleWebhook_DataKindIsNotificationKind(t *testing.T) {
+	repo := &fakeRepo{tokensForUser: []string{"tok1"}}
+	pusher := &fakePusher{}
+	svc := buildWebhookSvc(t, repo, &fakePresenceChecker{present: false}, pusher)
+
+	payload := newTestPayload()
+	payload.Kind = "image" // a subtype that is definitely not a NotificationKind
+	require.NoError(t, svc.HandleNewMessageWebhook(context.Background(), payload))
+
+	time.Sleep(50 * time.Millisecond)
+
+	pusher.mu.Lock()
+	defer pusher.mu.Unlock()
+	assert.Equal(t, string(domain.NotifMessage), pusher.lastPayload.Data["kind"],
+		`Data["kind"] must equal the NotificationKind for every push`)
+	assert.Equal(t, "image", pusher.lastPayload.Data["message_kind"],
+		"the Supabase message subtype moves to message_kind rather than being dropped")
 }
 
 func TestHandleWebhook_PresenceError_FailOpen(t *testing.T) {

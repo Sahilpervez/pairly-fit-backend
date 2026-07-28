@@ -19,6 +19,11 @@ type AuthRepository interface {
 	FindUserByID(ctx context.Context, id uuid.UUID) (*User, error)
 	FindUserByOAuth(ctx context.Context, provider, subject string) (*User, error)
 	UpdateUser(ctx context.Context, user *User) error
+	// TouchLastSeen updates only users.last_seen_at. Login used to mutate one
+	// field on a User read moments earlier and Save() the whole row back, which
+	// clobbers any concurrent change (an admin ban landing between the read and
+	// the write, for instance) — GAPS #16.
+	TouchLastSeen(ctx context.Context, userID uuid.UUID) error
 
 	CreateRefreshToken(ctx context.Context, token *RefreshToken) error
 	FindRefreshTokenByHash(ctx context.Context, hash string) (*RefreshToken, error)
@@ -112,6 +117,18 @@ func (r *PGRepository) FindUserByOAuth(ctx context.Context, provider, subject st
 func (r *PGRepository) UpdateUser(ctx context.Context, user *User) error {
 	if err := r.db.WithContext(ctx).Save(user).Error; err != nil {
 		return fmt.Errorf("updating user: %w", err)
+	}
+	return nil
+}
+
+// TouchLastSeen sets users.last_seen_at to NOW() for a single user, touching
+// no other column.
+func (r *PGRepository) TouchLastSeen(ctx context.Context, userID uuid.UUID) error {
+	if err := r.db.WithContext(ctx).
+		Model(&User{}).
+		Where("id = ?", userID).
+		Update("last_seen_at", gorm.Expr("NOW()")).Error; err != nil {
+		return fmt.Errorf("touching last_seen_at: %w", err)
 	}
 	return nil
 }
@@ -345,7 +362,7 @@ func (r *PGRepository) FindUserWithOnboarding(ctx context.Context, userID uuid.U
 		}
 		return nil, false, fmt.Errorf("finding user with onboarding: %w", err)
 	}
-	if row.User.ID == uuid.Nil {
+	if row.ID == uuid.Nil {
 		return nil, false, ErrNotFound
 	}
 	return &row.User, row.OnboardingCompleted, nil

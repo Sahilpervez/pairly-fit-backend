@@ -2,9 +2,6 @@ package event
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"time"
 
@@ -14,30 +11,36 @@ import (
 	"github.com/pairly/fit-backend/internal/platform/httpx"
 )
 
-// ErrMeetupNotFound/ErrQRExpired/ErrAlreadyVerified are unused by any function
-// in this package today — they exist for the cross-package parity contract
-// with internal/qr's duplicate sentinels (rule #1 forbids importing across
-// domains, so both packages declare their own). Do not remove them.
+// Meetup-shaped errors (meetup_not_found, qr_expired, meetup_already_verified)
+// deliberately do NOT live here. internal/qr owns the meetups table and raises
+// them; this package forwards whatever the MeetupService returns, and the
+// httpx.Coded wrapper carries the status + code through untouched. Declaring
+// parallel copies here is what made GAPS #10 a two-sources-of-truth problem.
 var (
-	ErrEventNotFound   = httpx.Coded("event_not_found", fmt.Errorf("%w: event not found", httpx.ErrNotFound))
-	ErrAlreadyJoined   = httpx.Coded("already_joined", fmt.Errorf("%w: already joined this event", httpx.ErrConflict))
-	ErrEventCancelled  = httpx.Coded("event_cancelled", fmt.Errorf("%w: event is cancelled", httpx.ErrConflict))
-	ErrMeetupNotFound  = httpx.Coded("meetup_not_found", fmt.Errorf("%w: meetup not found", httpx.ErrNotFound))
-	ErrQRExpired       = httpx.Coded("qr_expired", fmt.Errorf("%w: QR code has expired", httpx.ErrGone))
-	ErrAlreadyVerified = httpx.Coded("meetup_already_verified", fmt.Errorf("%w: meetup already verified", httpx.ErrConflict))
+	ErrEventNotFound  = httpx.Coded("event_not_found", fmt.Errorf("%w: event not found", httpx.ErrNotFound))
+	ErrAlreadyJoined  = httpx.Coded("already_joined", fmt.Errorf("%w: already joined this event", httpx.ErrConflict))
+	ErrEventCancelled = httpx.Coded("event_cancelled", fmt.Errorf("%w: event is cancelled", httpx.ErrConflict))
 )
+
+// MeetupService is the consumer-local interface onto internal/qr, the sole
+// owner of the meetups table. Satisfied by an adapter in cmd/api/main.go that
+// wraps *qr.Service (CLAUDE.md rule #1: no cross-domain imports).
+type MeetupService interface {
+	CreateMeetup(ctx context.Context, eventID, hostID, attendeeID uuid.UUID) (MeetupResponse, error)
+	GetMeetupForAttendee(ctx context.Context, eventID, attendeeID uuid.UUID) (MeetupResponse, error)
+}
 
 // Service handles event business logic.
 type Service struct {
-	repo         EventRepository
-	qrHMACSecret string
+	repo    EventRepository
+	meetups MeetupService
 }
 
 // NewService creates a new event Service.
-func NewService(repo EventRepository, qrHMACSecret string) *Service {
+func NewService(repo EventRepository, meetups MeetupService) *Service {
 	return &Service{
-		repo:         repo,
-		qrHMACSecret: qrHMACSecret,
+		repo:    repo,
+		meetups: meetups,
 	}
 }
 
@@ -131,18 +134,6 @@ func (s *Service) toEventResponse(e *Event, viewerLat, viewerLng *float64) Event
 	return resp
 }
 
-func toMeetupResponse(m *Meetup) MeetupResponse {
-	return MeetupResponse{
-		ID:          m.ID,
-		EventID:     m.EventID,
-		HostID:      m.HostID,
-		AttendeeID:  m.AttendeeID,
-		QRToken:     m.QRToken,
-		QRExpiresAt: m.QRExpiresAt,
-		VerifiedAt:  m.VerifiedAt,
-	}
-}
-
 func toParticipantResponse(r ParticipantRow) ParticipantResponse {
 	displayName := ""
 	if r.DisplayName != nil {
@@ -216,37 +207,10 @@ func (s *Service) CancelEvent(ctx context.Context, eventID, hostID uuid.UUID) er
 	return s.repo.UpdateEventStatus(ctx, eventID, hostID, string(domain.EventStatusCancelled))
 }
 
-// CreateMeetup generates a meetup QR token for an attendee.
-func (s *Service) CreateMeetup(ctx context.Context, eventID, hostID, attendeeID uuid.UUID) (*Meetup, error) {
-	e, err := s.repo.GetEvent(ctx, eventID)
-	if err != nil {
-		return nil, err
-	}
-	if e == nil {
-		return nil, ErrEventNotFound
-	}
-	if e.HostID != hostID {
-		return nil, ErrNotHost
-	}
-	if e.Status != string(domain.EventStatusOpen) {
-		return nil, ErrEventCancelled
-	}
-
-	expiresAt := e.StartsAt.Add(2 * time.Hour)
-	token := generateQRToken(s.qrHMACSecret, eventID, attendeeID, expiresAt)
-
-	m := &Meetup{
-		ID:          uuid.New(),
-		EventID:     eventID,
-		HostID:      hostID,
-		AttendeeID:  attendeeID,
-		QRToken:     token,
-		QRExpiresAt: expiresAt,
-	}
-	if err := s.repo.CreateMeetup(ctx, m); err != nil {
-		return nil, err
-	}
-	return m, nil
+// CreateMeetup issues a meetup QR for an attendee (host only). The host/status
+// checks and the token minting live in internal/qr; this is pure delegation.
+func (s *Service) CreateMeetup(ctx context.Context, eventID, hostID, attendeeID uuid.UUID) (MeetupResponse, error) {
+	return s.meetups.CreateMeetup(ctx, eventID, hostID, attendeeID)
 }
 
 // ListParticipants returns an event's participants. The host sees every
@@ -282,19 +246,5 @@ func (s *Service) ListParticipants(ctx context.Context, eventID, viewerID uuid.U
 
 // GetMyMeetup returns the caller's own meetup for an event (attendee-scoped).
 func (s *Service) GetMyMeetup(ctx context.Context, eventID, attendeeID uuid.UUID) (MeetupResponse, error) {
-	m, err := s.repo.GetMeetupByEventAndAttendee(ctx, eventID, attendeeID)
-	if err != nil {
-		return MeetupResponse{}, err
-	}
-	if m == nil {
-		return MeetupResponse{}, ErrMeetupNotFound
-	}
-	return toMeetupResponse(m), nil
-}
-
-// generateQRToken creates an HMAC-SHA256 token for a meetup.
-func generateQRToken(secret string, eventID uuid.UUID, attendeeID uuid.UUID, expiresAt time.Time) string {
-	h := hmac.New(sha256.New, []byte(secret))
-	h.Write([]byte(eventID.String() + ":" + attendeeID.String() + ":" + fmt.Sprintf("%d", expiresAt.Unix())))
-	return hex.EncodeToString(h.Sum(nil))
+	return s.meetups.GetMeetupForAttendee(ctx, eventID, attendeeID)
 }

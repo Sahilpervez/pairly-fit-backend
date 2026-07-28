@@ -25,8 +25,8 @@ type countingFeedRepo struct {
 
 func (r *countingFeedRepo) ListCandidates(ctx context.Context, viewerID uuid.UUID, q CandidateQuery) ([]CandidateRow, error) {
 	r.listCandidatesCalls++
-	if r.fakeDiscoveryRepo.listCandidates != nil {
-		return r.fakeDiscoveryRepo.listCandidates(ctx, viewerID, q)
+	if r.listCandidates != nil {
+		return r.listCandidates(ctx, viewerID, q)
 	}
 	return []CandidateRow{}, nil
 }

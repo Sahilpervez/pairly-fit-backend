@@ -3,6 +3,7 @@ package event
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -20,21 +21,16 @@ import (
 // a function field; nil falls back to a safe zero-value default. Mirrors
 // booking's fakeBookingRepo shape.
 type fakeEventRepo struct {
-	createEventFn                 func(ctx context.Context, e *Event) error
-	getEventFn                    func(ctx context.Context, eventID uuid.UUID) (*Event, error)
-	listEventsFn                  func(ctx context.Context, params ListEventsParams) ([]Event, error)
-	joinEventFn                   func(ctx context.Context, eventID, userID uuid.UUID, status string) error
-	getParticipantFn              func(ctx context.Context, eventID, userID uuid.UUID) (*EventParticipant, error)
-	updateParticipantStatusFn     func(ctx context.Context, eventID, userID, hostID uuid.UUID, status string) error
-	updateEventStatusFn           func(ctx context.Context, eventID, hostID uuid.UUID, status string) error
-	getEventHostFn                func(ctx context.Context, eventID uuid.UUID) (uuid.UUID, error)
-	getMeetupByQRTokenFn          func(ctx context.Context, token string) (*Meetup, error)
-	createMeetupFn                func(ctx context.Context, m *Meetup) error
-	getMeetupFn                   func(ctx context.Context, meetupID uuid.UUID) (*Meetup, error)
-	getMeetupByEventAndAttendeeFn func(ctx context.Context, eventID, attendeeID uuid.UUID) (*Meetup, error)
-	verifyMeetupFn                func(ctx context.Context, meetupID uuid.UUID) error
-	listParticipantsFn            func(ctx context.Context, eventID uuid.UUID, statuses []string) ([]ParticipantRow, error)
-	joinedEventIDsFn              func(ctx context.Context, eventIDs []uuid.UUID, userID uuid.UUID) ([]uuid.UUID, error)
+	createEventFn             func(ctx context.Context, e *Event) error
+	getEventFn                func(ctx context.Context, eventID uuid.UUID) (*Event, error)
+	listEventsFn              func(ctx context.Context, params ListEventsParams) ([]Event, error)
+	joinEventFn               func(ctx context.Context, eventID, userID uuid.UUID, status string) error
+	getParticipantFn          func(ctx context.Context, eventID, userID uuid.UUID) (*EventParticipant, error)
+	updateParticipantStatusFn func(ctx context.Context, eventID, userID, hostID uuid.UUID, status string) error
+	updateEventStatusFn       func(ctx context.Context, eventID, hostID uuid.UUID, status string) error
+	getEventHostFn            func(ctx context.Context, eventID uuid.UUID) (uuid.UUID, error)
+	listParticipantsFn        func(ctx context.Context, eventID uuid.UUID, statuses []string) ([]ParticipantRow, error)
+	joinedEventIDsFn          func(ctx context.Context, eventIDs []uuid.UUID, userID uuid.UUID) ([]uuid.UUID, error)
 
 	// call-count instrumentation for the N+1 assertion (B6)
 	joinedEventIDsCalls int
@@ -96,41 +92,6 @@ func (r *fakeEventRepo) GetEventHost(ctx context.Context, eventID uuid.UUID) (uu
 	return uuid.Nil, nil
 }
 
-func (r *fakeEventRepo) GetMeetupByQRToken(ctx context.Context, token string) (*Meetup, error) {
-	if r.getMeetupByQRTokenFn != nil {
-		return r.getMeetupByQRTokenFn(ctx, token)
-	}
-	return nil, nil
-}
-
-func (r *fakeEventRepo) CreateMeetup(ctx context.Context, m *Meetup) error {
-	if r.createMeetupFn != nil {
-		return r.createMeetupFn(ctx, m)
-	}
-	return nil
-}
-
-func (r *fakeEventRepo) GetMeetup(ctx context.Context, meetupID uuid.UUID) (*Meetup, error) {
-	if r.getMeetupFn != nil {
-		return r.getMeetupFn(ctx, meetupID)
-	}
-	return nil, nil
-}
-
-func (r *fakeEventRepo) GetMeetupByEventAndAttendee(ctx context.Context, eventID, attendeeID uuid.UUID) (*Meetup, error) {
-	if r.getMeetupByEventAndAttendeeFn != nil {
-		return r.getMeetupByEventAndAttendeeFn(ctx, eventID, attendeeID)
-	}
-	return nil, nil
-}
-
-func (r *fakeEventRepo) VerifyMeetup(ctx context.Context, meetupID uuid.UUID) error {
-	if r.verifyMeetupFn != nil {
-		return r.verifyMeetupFn(ctx, meetupID)
-	}
-	return nil
-}
-
 func (r *fakeEventRepo) ListParticipants(ctx context.Context, eventID uuid.UUID, statuses []string) ([]ParticipantRow, error) {
 	if r.listParticipantsFn != nil {
 		return r.listParticipantsFn(ctx, eventID, statuses)
@@ -163,7 +124,7 @@ func TestCancelEvent_WritesStatusCancelled(t *testing.T) {
 			return nil
 		},
 	}
-	svc := NewService(repo, "secret")
+	svc := NewService(repo, &fakeMeetups{})
 
 	err := svc.CancelEvent(context.Background(), eventID, hostID)
 	require.NoError(t, err)
@@ -176,7 +137,7 @@ func TestCancelEvent_NotHost_ReturnsErrNotHost(t *testing.T) {
 			return ErrNotHost
 		},
 	}
-	svc := NewService(repo, "secret")
+	svc := NewService(repo, &fakeMeetups{})
 
 	err := svc.CancelEvent(context.Background(), uuid.New(), uuid.New())
 	require.ErrorIs(t, err, ErrNotHost)
@@ -188,7 +149,7 @@ func TestCancelEvent_NotFound_ReturnsErrEventNotFound(t *testing.T) {
 			return ErrEventNotFound
 		},
 	}
-	svc := NewService(repo, "secret")
+	svc := NewService(repo, &fakeMeetups{})
 
 	err := svc.CancelEvent(context.Background(), uuid.New(), uuid.New())
 	require.ErrorIs(t, err, ErrEventNotFound)
@@ -213,7 +174,7 @@ func TestJoinEvent_CancelledEvent_ReturnsErrEventCancelled(t *testing.T) {
 			return nil
 		},
 	}
-	svc := NewService(repo, "secret")
+	svc := NewService(repo, &fakeMeetups{})
 
 	err := svc.JoinEvent(context.Background(), eventID, userID)
 	require.ErrorIs(t, err, ErrEventCancelled)
@@ -237,7 +198,7 @@ func TestJoinEvent_OpenEvent_Success(t *testing.T) {
 			return nil
 		},
 	}
-	svc := NewService(repo, "secret")
+	svc := NewService(repo, &fakeMeetups{})
 
 	err := svc.JoinEvent(context.Background(), eventID, userID)
 	require.NoError(t, err)
@@ -256,7 +217,7 @@ func TestJoinEvent_OpenEvent_Success(t *testing.T) {
 			return nil
 		},
 	}
-	svc2 := NewService(repo2, "secret")
+	svc2 := NewService(repo2, &fakeMeetups{})
 	err = svc2.JoinEvent(context.Background(), eventID, userID)
 	require.NoError(t, err)
 	assert.Equal(t, string(domain.ParticipantAccepted), capturedStatus)
@@ -273,51 +234,72 @@ func TestJoinEvent_AlreadyJoined_ReturnsErrAlreadyJoined(t *testing.T) {
 			return &Event{ID: id, Status: string(domain.EventStatusOpen)}, nil
 		},
 	}
-	svc := NewService(repo, "secret")
+	svc := NewService(repo, &fakeMeetups{})
 
 	err := svc.JoinEvent(context.Background(), uuid.New(), uuid.New())
 	require.ErrorIs(t, err, ErrAlreadyJoined)
 	assert.False(t, getEventCalled, "existing-participant short-circuit happens before GetEvent")
 }
 
-// --- CreateMeetup tests -----------------------------------------------------
+// --- CreateMeetup / GetMyMeetup delegation (GAPS #10) ------------------------
+//
+// The host check, the cancelled-event check and the QR minting moved to
+// internal/qr, which owns the meetups table; they are covered by that
+// package's tests. What must hold HERE is that event forwards the call
+// verbatim and passes qr's error through untouched, so the httpx.Coded status
+// and code the client sees are still the right ones.
 
-func TestCreateMeetup_CancelledEvent_ReturnsErrEventCancelled(t *testing.T) {
-	eventID := uuid.New()
-	hostID := uuid.New()
+func TestCreateMeetup_DelegatesToMeetupService(t *testing.T) {
+	eventID, hostID, attendeeID := uuid.New(), uuid.New(), uuid.New()
+	want := MeetupResponse{ID: uuid.New(), EventID: eventID, HostID: hostID, AttendeeID: attendeeID, QRToken: "tok"}
 
-	createCalled := false
-	repo := &fakeEventRepo{
-		getEventFn: func(_ context.Context, id uuid.UUID) (*Event, error) {
-			return &Event{ID: id, HostID: hostID, Status: string(domain.EventStatusCancelled)}, nil
-		},
-		createMeetupFn: func(_ context.Context, _ *Meetup) error {
-			createCalled = true
-			return nil
-		},
-	}
-	svc := NewService(repo, "secret")
+	meetups := &fakeMeetups{createFn: func(_ context.Context, e, h, a uuid.UUID) (MeetupResponse, error) {
+		assert.Equal(t, eventID, e)
+		assert.Equal(t, hostID, h)
+		assert.Equal(t, attendeeID, a)
+		return want, nil
+	}}
+	svc := NewService(&fakeEventRepo{}, meetups)
 
-	_, err := svc.CreateMeetup(context.Background(), eventID, hostID, uuid.New())
-	require.ErrorIs(t, err, ErrEventCancelled)
-	assert.False(t, createCalled)
+	got, err := svc.CreateMeetup(context.Background(), eventID, hostID, attendeeID)
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
 }
 
-func TestCreateMeetup_NotHost_ReturnsErrNotHost(t *testing.T) {
-	eventID := uuid.New()
-	hostID := uuid.New()
-	other := uuid.New()
+func TestCreateMeetup_PropagatesMeetupServiceError(t *testing.T) {
+	sentinel := errors.New("event is cancelled")
+	meetups := &fakeMeetups{createFn: func(_ context.Context, _, _, _ uuid.UUID) (MeetupResponse, error) {
+		return MeetupResponse{}, sentinel
+	}}
+	svc := NewService(&fakeEventRepo{}, meetups)
 
-	repo := &fakeEventRepo{
-		getEventFn: func(_ context.Context, id uuid.UUID) (*Event, error) {
-			return &Event{ID: id, HostID: hostID, Status: string(domain.EventStatusOpen)}, nil
-		},
-	}
-	svc := NewService(repo, "secret")
-
-	_, err := svc.CreateMeetup(context.Background(), eventID, other, uuid.New())
-	require.ErrorIs(t, err, ErrNotHost)
+	_, err := svc.CreateMeetup(context.Background(), uuid.New(), uuid.New(), uuid.New())
+	require.ErrorIs(t, err, sentinel, "qr's coded error must reach the handler unwrapped")
 }
+
+// fakeMeetups implements MeetupService (the consumer-local seam onto
+// internal/qr). Defaults return zero values so tests that never touch meetups
+// can pass it unconfigured.
+type fakeMeetups struct {
+	createFn func(ctx context.Context, eventID, hostID, attendeeID uuid.UUID) (MeetupResponse, error)
+	getFn    func(ctx context.Context, eventID, attendeeID uuid.UUID) (MeetupResponse, error)
+}
+
+func (f *fakeMeetups) CreateMeetup(ctx context.Context, eventID, hostID, attendeeID uuid.UUID) (MeetupResponse, error) {
+	if f.createFn != nil {
+		return f.createFn(ctx, eventID, hostID, attendeeID)
+	}
+	return MeetupResponse{}, nil
+}
+
+func (f *fakeMeetups) GetMeetupForAttendee(ctx context.Context, eventID, attendeeID uuid.UUID) (MeetupResponse, error) {
+	if f.getFn != nil {
+		return f.getFn(ctx, eventID, attendeeID)
+	}
+	return MeetupResponse{}, nil
+}
+
+var _ MeetupService = (*fakeMeetups)(nil)
 
 // --- GetEvent tests ----------------------------------------------------------
 
@@ -330,7 +312,7 @@ func TestGetEvent_WithLatLng_PopulatesDistanceKm(t *testing.T) {
 			return &Event{ID: id, Lat: &lat, Lng: &lng}, nil
 		},
 	}
-	svc := NewService(repo, "secret")
+	svc := NewService(repo, &fakeMeetups{})
 
 	viewerLat, viewerLng := 13.0, 77.7
 	resp, err := svc.GetEvent(context.Background(), eventID, &viewerLat, &viewerLng)
@@ -347,7 +329,7 @@ func TestGetEvent_NoLatLng_DistanceKmZero(t *testing.T) {
 			return &Event{ID: id, Lat: &lat, Lng: &lng}, nil
 		},
 	}
-	svc := NewService(repo, "secret")
+	svc := NewService(repo, &fakeMeetups{})
 
 	resp, err := svc.GetEvent(context.Background(), eventID, nil, nil)
 	require.NoError(t, err)
@@ -360,7 +342,7 @@ func TestGetEvent_NotFound_ReturnsErrEventNotFound(t *testing.T) {
 			return nil, nil
 		},
 	}
-	svc := NewService(repo, "secret")
+	svc := NewService(repo, &fakeMeetups{})
 
 	_, err := svc.GetEvent(context.Background(), uuid.New(), nil, nil)
 	require.ErrorIs(t, err, ErrEventNotFound)
@@ -382,7 +364,7 @@ func TestListParticipants_Host_SeesAllStatuses(t *testing.T) {
 			return nil, nil
 		},
 	}
-	svc := NewService(repo, "secret")
+	svc := NewService(repo, &fakeMeetups{})
 
 	_, err := svc.ListParticipants(context.Background(), eventID, hostID)
 	require.NoError(t, err)
@@ -404,7 +386,7 @@ func TestListParticipants_NonHost_SeesOnlyAccepted(t *testing.T) {
 			return nil, nil
 		},
 	}
-	svc := NewService(repo, "secret")
+	svc := NewService(repo, &fakeMeetups{})
 
 	_, err := svc.ListParticipants(context.Background(), eventID, viewer)
 	require.NoError(t, err)
@@ -420,7 +402,7 @@ func TestListParticipants_NoRows_ReturnsEmptySliceNotNil(t *testing.T) {
 			return nil, nil
 		},
 	}
-	svc := NewService(repo, "secret")
+	svc := NewService(repo, &fakeMeetups{})
 
 	resp, err := svc.ListParticipants(context.Background(), uuid.New(), uuid.New())
 	require.NoError(t, err)
@@ -434,7 +416,7 @@ func TestListParticipants_EventNotFound_ReturnsErrEventNotFound(t *testing.T) {
 			return nil, nil
 		},
 	}
-	svc := NewService(repo, "secret")
+	svc := NewService(repo, &fakeMeetups{})
 
 	_, err := svc.ListParticipants(context.Background(), uuid.New(), uuid.New())
 	require.ErrorIs(t, err, ErrEventNotFound)
@@ -453,7 +435,7 @@ func TestListParticipants_MapsDisplayNameNilToEmptyString(t *testing.T) {
 			}, nil
 		},
 	}
-	svc := NewService(repo, "secret")
+	svc := NewService(repo, &fakeMeetups{})
 
 	resp, err := svc.ListParticipants(context.Background(), uuid.New(), hostID)
 	require.NoError(t, err)
@@ -465,47 +447,42 @@ func TestListParticipants_MapsDisplayNameNilToEmptyString(t *testing.T) {
 
 // --- GetMyMeetup tests -------------------------------------------------------
 
-func TestGetMyMeetup_Found(t *testing.T) {
-	expiresAt, err := time.Parse(time.RFC3339, "2026-08-01T00:00:00Z")
-	require.NoError(t, err)
-	m := &Meetup{
+func TestGetMyMeetup_DelegatesAndOmitsCreatedAt(t *testing.T) {
+	eventID, attendeeID := uuid.New(), uuid.New()
+	want := MeetupResponse{
 		ID:          uuid.New(),
-		EventID:     uuid.New(),
+		EventID:     eventID,
 		HostID:      uuid.New(),
-		AttendeeID:  uuid.New(),
+		AttendeeID:  attendeeID,
 		QRToken:     "tok",
-		QRExpiresAt: expiresAt,
+		QRExpiresAt: time.Now().Add(time.Hour),
 	}
-	repo := &fakeEventRepo{
-		getMeetupByEventAndAttendeeFn: func(_ context.Context, _, _ uuid.UUID) (*Meetup, error) {
-			return m, nil
-		},
-	}
-	svc := NewService(repo, "secret")
+	meetups := &fakeMeetups{getFn: func(_ context.Context, e, a uuid.UUID) (MeetupResponse, error) {
+		assert.Equal(t, eventID, e)
+		assert.Equal(t, attendeeID, a)
+		return want, nil
+	}}
+	svc := NewService(&fakeEventRepo{}, meetups)
 
-	resp, err := svc.GetMyMeetup(context.Background(), m.EventID, m.AttendeeID)
+	resp, err := svc.GetMyMeetup(context.Background(), eventID, attendeeID)
 	require.NoError(t, err)
-	assert.Equal(t, m.ID, resp.ID)
-	assert.Equal(t, m.EventID, resp.EventID)
-	assert.Equal(t, m.HostID, resp.HostID)
-	assert.Equal(t, m.AttendeeID, resp.AttendeeID)
-	assert.Equal(t, m.QRToken, resp.QRToken)
+	assert.Equal(t, want.ID, resp.ID)
+	assert.Equal(t, want.QRToken, resp.QRToken)
 
 	data, err := json.Marshal(resp)
 	require.NoError(t, err)
 	assert.False(t, strings.Contains(string(data), "created_at"), "MeetupResponse must not leak created_at")
 }
 
-func TestGetMyMeetup_NotFound_ReturnsErrMeetupNotFound(t *testing.T) {
-	repo := &fakeEventRepo{
-		getMeetupByEventAndAttendeeFn: func(_ context.Context, _, _ uuid.UUID) (*Meetup, error) {
-			return nil, nil
-		},
-	}
-	svc := NewService(repo, "secret")
+func TestGetMyMeetup_PropagatesNotFound(t *testing.T) {
+	sentinel := errors.New("meetup not found")
+	meetups := &fakeMeetups{getFn: func(_ context.Context, _, _ uuid.UUID) (MeetupResponse, error) {
+		return MeetupResponse{}, sentinel
+	}}
+	svc := NewService(&fakeEventRepo{}, meetups)
 
 	_, err := svc.GetMyMeetup(context.Background(), uuid.New(), uuid.New())
-	require.ErrorIs(t, err, ErrMeetupNotFound)
+	require.ErrorIs(t, err, sentinel)
 }
 
 // --- ListEvents tests --------------------------------------------------------
@@ -522,7 +499,7 @@ func TestListEvents_SetsIsJoined_OneBatchedCall(t *testing.T) {
 			return []uuid.UUID{e1, e3}, nil
 		},
 	}
-	svc := NewService(repo, "secret")
+	svc := NewService(repo, &fakeMeetups{})
 
 	resp, err := svc.ListEvents(context.Background(), viewer, ListEventsParams{})
 	require.NoError(t, err)
@@ -544,7 +521,7 @@ func TestListEvents_EmptyList_SkipsJoinedLookup(t *testing.T) {
 			return []Event{}, nil
 		},
 	}
-	svc := NewService(repo, "secret")
+	svc := NewService(repo, &fakeMeetups{})
 
 	resp, err := svc.ListEvents(context.Background(), uuid.New(), ListEventsParams{})
 	require.NoError(t, err)
@@ -563,7 +540,7 @@ func TestCreateEvent_ReturnsEventResponseWithParsedFields(t *testing.T) {
 			return nil
 		},
 	}
-	svc := NewService(repo, "secret")
+	svc := NewService(repo, &fakeMeetups{})
 
 	req := CreateEventRequest{
 		Kind:     string(domain.EventKindEvent),

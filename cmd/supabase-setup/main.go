@@ -49,7 +49,7 @@ func main() {
 		slogger.Error("open supabase db", "error", err)
 		os.Exit(1)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -212,7 +212,7 @@ func configureThirdPartyAuth(
 	if err != nil {
 		return fmt.Errorf("GET third-party-auth: %w", err)
 	}
-	defer getResp.Body.Close()
+	defer func() { _ = getResp.Body.Close() }()
 
 	getBody, err := io.ReadAll(getResp.Body)
 	if err != nil {
@@ -255,7 +255,7 @@ func configureThirdPartyAuth(
 	if err != nil {
 		return fmt.Errorf("POST third-party-auth: %w", err)
 	}
-	defer postResp.Body.Close()
+	defer func() { _ = postResp.Body.Close() }()
 
 	postBody, err := io.ReadAll(postResp.Body)
 	if err != nil {
@@ -269,7 +269,7 @@ func configureThirdPartyAuth(
 		// Supabase returns 422 when it cannot fetch/parse the JWKS URL.
 		// Surface a clear message: the URL must be publicly reachable over HTTPS.
 		return fmt.Errorf(
-			"Supabase could not fetch your JWKS URL (%s) — is it publicly reachable over HTTPS? "+
+			"supabase could not fetch your JWKS URL (%s) — is it publicly reachable over HTTPS? "+
 				"For local dev, start a cloudflared tunnel first. Raw response: %s",
 			jwksURL, string(postBody),
 		)

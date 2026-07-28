@@ -8,7 +8,41 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/bcrypt"
 )
+
+// ---------------------------------------------------------------------------
+// TestLogin — last_seen_at write (GAPS #16)
+// ---------------------------------------------------------------------------
+
+// TestLogin_TouchesLastSeenWithoutFullRowWrite pins the GAPS #16 fix: Login
+// must not read a User, mutate LastSeenAt, and Save() the whole row back —
+// that clobbers any column changed concurrently (e.g. an admin ban landing
+// between the read and the write).
+func TestLogin_TouchesLastSeenWithoutFullRowWrite(t *testing.T) {
+	repo := newFakeRepo()
+	svc := testService(repo, &fakeEmailer{}, &fakeFirebaseVerifier{})
+
+	email := "login@example.com"
+	pw, err := bcrypt.GenerateFromPassword([]byte("correct-horse-battery"), bcrypt.MinCost)
+	require.NoError(t, err)
+	pwStr := string(pw)
+	u := &User{
+		ID:              uuid.New(),
+		Email:           &email,
+		PasswordHash:    &pwStr,
+		Role:            "user",
+		VerifiedGender:  "unverified",
+		IsEmailVerified: true,
+	}
+	repo.addUser(u)
+
+	_, err = svc.Login(context.Background(), LoginRequest{Email: email, Password: "correct-horse-battery"})
+	require.NoError(t, err)
+
+	assert.Equal(t, []uuid.UUID{u.ID}, repo.touchedLastSeen)
+	assert.Zero(t, repo.updateUserCalls, "login must not write the whole user row back")
+}
 
 // ---------------------------------------------------------------------------
 // TestRefreshToken — reuse-detection branch (C3)
@@ -28,7 +62,7 @@ func TestRefreshToken_ReuseDetected_RevokesAllNotJustOne(t *testing.T) {
 	repo.addRefreshToken(&RefreshToken{
 		ID:        uuid.New(),
 		UserID:    userID,
-		TokenHash: sha256Hash(rawToken),
+		TokenHash: HashRefreshToken(rawToken, testRefreshPepper),
 		ExpiresAt: time.Now().Add(time.Hour),
 		RevokedAt: &past, // already rotated once — this is a replay
 	})
@@ -60,7 +94,7 @@ func TestRefreshToken_NormalRotation_RevokesOneNotAll(t *testing.T) {
 	repo.addRefreshToken(&RefreshToken{
 		ID:        tokenID,
 		UserID:    u.ID,
-		TokenHash: sha256Hash(rawToken),
+		TokenHash: HashRefreshToken(rawToken, testRefreshPepper),
 		ExpiresAt: time.Now().Add(time.Hour),
 		RevokedAt: nil,
 	})

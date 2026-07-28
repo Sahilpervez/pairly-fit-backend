@@ -19,6 +19,8 @@ type rateLimiter struct {
 	visitors map[string]*visitor
 	limit    int
 	window   time.Duration
+	stop     chan struct{}
+	stopOnce sync.Once
 }
 
 func newRateLimiter(limit int, window time.Duration) *rateLimiter {
@@ -26,9 +28,21 @@ func newRateLimiter(limit int, window time.Duration) *rateLimiter {
 		visitors: make(map[string]*visitor),
 		limit:    limit,
 		window:   window,
+		stop:     make(chan struct{}),
 	}
 	go rl.cleanup()
 	return rl
+}
+
+// Stop terminates the cleanup goroutine and releases its ticker. Safe to call
+// more than once.
+//
+// The production limiter is a process-lifetime singleton and never stops, but
+// the old `for range time.Tick(...)` loop could not be stopped at all: the
+// ticker was unreachable and the goroutine ran forever, so a test constructing
+// many limiters leaked one of each per construction (GAPS #14).
+func (rl *rateLimiter) Stop() {
+	rl.stopOnce.Do(func() { close(rl.stop) })
 }
 
 func (rl *rateLimiter) allow(ip string) bool {
@@ -47,14 +61,21 @@ func (rl *rateLimiter) allow(ip string) bool {
 }
 
 func (rl *rateLimiter) cleanup() {
-	for range time.Tick(5 * time.Minute) {
-		rl.mu.Lock()
-		for ip, v := range rl.visitors {
-			if time.Since(v.windowAt) > rl.window {
-				delete(rl.visitors, ip)
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-rl.stop:
+			return
+		case <-ticker.C:
+			rl.mu.Lock()
+			for ip, v := range rl.visitors {
+				if time.Since(v.windowAt) > rl.window {
+					delete(rl.visitors, ip)
+				}
 			}
+			rl.mu.Unlock()
 		}
-		rl.mu.Unlock()
 	}
 }
 

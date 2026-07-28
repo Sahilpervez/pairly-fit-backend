@@ -20,15 +20,14 @@ type fakeVerifier struct {
 	userID string
 	role   domain.Role
 	gv     bool
-	tier   string
 	err    error
 }
 
-func (f *fakeVerifier) VerifyToken(_ string) (string, domain.Role, bool, string, error) {
+func (f *fakeVerifier) VerifyToken(_ string) (string, domain.Role, bool, error) {
 	if f.err != nil {
-		return "", "", false, "", f.err
+		return "", "", false, f.err
 	}
-	return f.userID, f.role, f.gv, f.tier, nil
+	return f.userID, f.role, f.gv, nil
 }
 
 // fakeChecker implements AccountChecker with an overridable function field.
@@ -58,7 +57,7 @@ func doAuthedRequest(engine *gin.Engine) *httptest.ResponseRecorder {
 
 func TestRequireAuth_NilChecker_PreservesOldBehavior(t *testing.T) {
 	userID := uuid.New()
-	verifier := &fakeVerifier{userID: userID.String(), role: domain.RoleUser, gv: true, tier: "free"}
+	verifier := &fakeVerifier{userID: userID.String(), role: domain.RoleUser, gv: true}
 	engine := buildAuthEngine(verifier, nil)
 
 	w := doAuthedRequest(engine)
@@ -67,7 +66,7 @@ func TestRequireAuth_NilChecker_PreservesOldBehavior(t *testing.T) {
 
 func TestRequireAuth_CheckerActive_Passes(t *testing.T) {
 	userID := uuid.New()
-	verifier := &fakeVerifier{userID: userID.String(), role: domain.RoleUser, gv: true, tier: "free"}
+	verifier := &fakeVerifier{userID: userID.String(), role: domain.RoleUser, gv: true}
 	checker := &fakeChecker{isActiveFn: func(_ context.Context, _ uuid.UUID) (bool, error) {
 		return true, nil
 	}}
@@ -79,7 +78,7 @@ func TestRequireAuth_CheckerActive_Passes(t *testing.T) {
 
 func TestRequireAuth_CheckerInactive_401AccountDeleted(t *testing.T) {
 	userID := uuid.New()
-	verifier := &fakeVerifier{userID: userID.String(), role: domain.RoleUser, gv: true, tier: "free"}
+	verifier := &fakeVerifier{userID: userID.String(), role: domain.RoleUser, gv: true}
 	checker := &fakeChecker{isActiveFn: func(_ context.Context, _ uuid.UUID) (bool, error) {
 		return false, nil
 	}}
@@ -92,7 +91,7 @@ func TestRequireAuth_CheckerInactive_401AccountDeleted(t *testing.T) {
 
 func TestRequireAuth_CheckerError_503NotUnauthorized(t *testing.T) {
 	userID := uuid.New()
-	verifier := &fakeVerifier{userID: userID.String(), role: domain.RoleUser, gv: true, tier: "free"}
+	verifier := &fakeVerifier{userID: userID.String(), role: domain.RoleUser, gv: true}
 	checker := &fakeChecker{isActiveFn: func(_ context.Context, _ uuid.UUID) (bool, error) {
 		return false, errors.New("db down")
 	}}

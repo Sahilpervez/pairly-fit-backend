@@ -65,7 +65,11 @@ func VerifyGoogleToken(ctx context.Context, idToken string, clientIDs []string) 
 }
 
 // VerifyAppleToken verifies an Apple Sign In token and returns the embedded claims.
-func VerifyAppleToken(ctx context.Context, idToken string, clientIDs []string, teamID, keyID, privateKey string) (*OAuthClaims, error) {
+// Apple verification is JWKS-only — the team ID, key ID and private key are
+// used for server-to-server calls (token revocation), which this API does not
+// make. They used to be threaded in here and ignored (GAPS #15); re-add them
+// as real parameters if a revocation path is ever implemented.
+func VerifyAppleToken(ctx context.Context, idToken string, clientIDs []string) (*OAuthClaims, error) {
 	claims, err := verifyOIDCToken(ctx, idToken, clientIDs,
 		"https://appleid.apple.com",
 		"https://appleid.apple.com/auth/keys")
@@ -82,20 +86,20 @@ func VerifyAppleToken(ctx context.Context, idToken string, clientIDs []string, t
 // OIDCClaims implements jwt.Claims from golang-jwt/v5.
 type OIDCClaims struct {
 	Subject        string
-	Email          string `json:"email,omitempty"`
-	Name           string `json:"name,omitempty"`
-	Issuer         string `json:"iss"`
+	Email          string           `json:"email,omitempty"`
+	Name           string           `json:"name,omitempty"`
+	Issuer         string           `json:"iss"`
 	Audience       jwt.ClaimStrings `json:"aud"`
 	ExpirationTime *jwt.NumericDate `json:"exp"`
 	IssuedAt       *jwt.NumericDate `json:"iat"`
 }
 
 func (c *OIDCClaims) GetExpirationTime() (*jwt.NumericDate, error) { return c.ExpirationTime, nil }
-func (c *OIDCClaims) GetIssuedAt() (*jwt.NumericDate, error)        { return c.IssuedAt, nil }
+func (c *OIDCClaims) GetIssuedAt() (*jwt.NumericDate, error)       { return c.IssuedAt, nil }
 func (c *OIDCClaims) GetNotBefore() (*jwt.NumericDate, error)      { return nil, nil }
-func (c *OIDCClaims) GetIssuer() (string, error)                  { return c.Issuer, nil }
+func (c *OIDCClaims) GetIssuer() (string, error)                   { return c.Issuer, nil }
 func (c *OIDCClaims) GetSubject() (string, error)                  { return c.Subject, nil }
-func (c *OIDCClaims) GetAudience() (jwt.ClaimStrings, error)      { return c.Audience, nil }
+func (c *OIDCClaims) GetAudience() (jwt.ClaimStrings, error)       { return c.Audience, nil }
 
 // verifyOIDCToken verifies an OIDC ID token using JWKS.
 func verifyOIDCToken(ctx context.Context, idToken string, clientIDs []string, issuer, jwksURL string) (*OIDCClaims, error) {
@@ -184,7 +188,7 @@ func getJWKSKey(ctx context.Context, jwksURL, kid string) (any, bool) {
 	if err != nil {
 		return nil, false
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	var jwks struct {
 		Keys []jwksKey `json:"keys"`

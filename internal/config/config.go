@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -12,6 +13,10 @@ type Config struct {
 	App struct {
 		Env  string
 		Port string
+		// AllowedOrigins is the CORS allowlist (CORS_ALLOWED_ORIGINS,
+		// comma-separated). Defaults to ["*"] in development; required in
+		// every other environment.
+		AllowedOrigins []string
 	}
 	Log struct {
 		Level string
@@ -29,14 +34,10 @@ type Config struct {
 	OAuth struct {
 		GoogleClientIDs []string
 		AppleClientIDs  []string
-		AppleTeamID     string
-		AppleKeyID      string
-		ApplePrivateKey string
 	}
 	Supabase struct {
 		URL            string
 		ServiceRoleKey string
-		AnonKey        string
 
 		// --- ES256 path (B4.5) ---
 		// Inline PEM string — CI/secret-manager escape hatch; takes precedence over path.
@@ -121,10 +122,28 @@ type Config struct {
 
 func Load() (*Config, error) {
 	cfg := &Config{}
+	var env envErrs
 
 	cfg.App.Env = getEnv("APP_ENV", "development")
 	cfg.App.Port = getEnv("APP_PORT", "8080")
 	cfg.Log.Level = getEnv("LOG_LEVEL", "info")
+
+	// CORS: wildcard is a development convenience only. Outside development an
+	// explicit allowlist is required rather than silently defaulting to "*"
+	// with Authorization in the allowed headers (GAPS #9).
+	if raw := getEnv("CORS_ALLOWED_ORIGINS", ""); raw != "" {
+		for _, o := range strings.Split(raw, ",") {
+			if o = strings.TrimSpace(o); o != "" {
+				cfg.App.AllowedOrigins = append(cfg.App.AllowedOrigins, o)
+			}
+		}
+	}
+	if len(cfg.App.AllowedOrigins) == 0 {
+		if cfg.App.Env != "development" {
+			return nil, fmt.Errorf("CORS_ALLOWED_ORIGINS is required when APP_ENV is not development (use \"*\" to opt back into the wildcard)")
+		}
+		cfg.App.AllowedOrigins = []string{"*"}
+	}
 
 	cfg.DB.URL = getEnv("DATABASE_URL", "")
 	if cfg.DB.URL == "" {
@@ -159,13 +178,9 @@ func Load() (*Config, error) {
 	if ids := getEnv("OAUTH_APPLE_CLIENT_IDS", ""); ids != "" {
 		cfg.OAuth.AppleClientIDs = strings.Split(ids, ",")
 	}
-	cfg.OAuth.AppleTeamID = getEnv("OAUTH_APPLE_TEAM_ID", "")
-	cfg.OAuth.AppleKeyID = getEnv("OAUTH_APPLE_KEY_ID", "")
-	cfg.OAuth.ApplePrivateKey = getEnv("OAUTH_APPLE_PRIVATE_KEY", "")
 
 	cfg.Supabase.URL = getEnv("SUPABASE_URL", "")
 	cfg.Supabase.ServiceRoleKey = getEnv("SUPABASE_SERVICE_ROLE_KEY", "")
-	cfg.Supabase.AnonKey = getEnv("SUPABASE_ANON_KEY", "")
 	cfg.Supabase.JWTPrivateKeyPEM = getEnv("SUPABASE_JWT_PRIVATE_KEY_PEM", "")
 	cfg.Supabase.JWTPrivateKeyPath = getEnv("SUPABASE_JWT_PRIVATE_KEY_PATH", "secrets/supabase-jwt-private.pem")
 	cfg.Supabase.JWTKid = getEnv("SUPABASE_JWT_KID", "")
@@ -207,13 +222,13 @@ func Load() (*Config, error) {
 	cfg.SMTP.Pass = getEnv("SMTP_PASS", "")
 	cfg.SMTP.From = getEnv("SMTP_FROM", "no-reply@pairly.fit")
 
-	cfg.OTP.Length = getIntEnv("OTP_LENGTH", 6)
+	cfg.OTP.Length = env.intVal("OTP_LENGTH", 6)
 	otpTTL, err := time.ParseDuration(getEnv("OTP_TTL", "3m"))
 	if err != nil {
 		return nil, fmt.Errorf("invalid OTP_TTL: %w", err)
 	}
 	cfg.OTP.TTL = otpTTL
-	cfg.OTP.MaxAttempts = getIntEnv("OTP_MAX_ATTEMPTS", 5)
+	cfg.OTP.MaxAttempts = env.intVal("OTP_MAX_ATTEMPTS", 5)
 	resendCooldown, err := time.ParseDuration(getEnv("OTP_RESEND_COOLDOWN", "30s"))
 	if err != nil {
 		return nil, fmt.Errorf("invalid OTP_RESEND_COOLDOWN: %w", err)
@@ -235,17 +250,17 @@ func Load() (*Config, error) {
 	cfg.Subscription.RevenueCatAuthHeader = getEnv("REVENUECAT_AUTH_HEADER", "")
 	cfg.Subscription.RevenueCatProductTiers = parseProductTierMap(getEnv("REVENUECAT_PRODUCT_TIERS", ""))
 
-	cfg.AutoApproveUpgrades = getBoolEnv("AUTO_APPROVE_UPGRADES", false)
-	cfg.FreeSwipesPerDay = getIntEnv("FREE_SWIPES_PER_DAY", 20)
-	cfg.FreeSuperlikesPerDay = getIntEnv("FREE_SUPERLIKES_PER_DAY", 1)
+	cfg.AutoApproveUpgrades = env.boolVal("AUTO_APPROVE_UPGRADES", false)
+	cfg.FreeSwipesPerDay = env.intVal("FREE_SWIPES_PER_DAY", 20)
+	cfg.FreeSuperlikesPerDay = env.intVal("FREE_SUPERLIKES_PER_DAY", 1)
 
 	outboxPoll, err := time.ParseDuration(getEnv("OUTBOX_POLL_INTERVAL", "2s"))
 	if err != nil {
 		return nil, fmt.Errorf("invalid OUTBOX_POLL_INTERVAL: %w", err)
 	}
 	cfg.Outbox.PollInterval = outboxPoll
-	cfg.Outbox.BatchSize = getIntEnv("OUTBOX_BATCH_SIZE", 50)
-	cfg.Outbox.MaxAttempts = getIntEnv("OUTBOX_MAX_ATTEMPTS", 10)
+	cfg.Outbox.BatchSize = env.intVal("OUTBOX_BATCH_SIZE", 50)
+	cfg.Outbox.MaxAttempts = env.intVal("OUTBOX_MAX_ATTEMPTS", 10)
 
 	cfg.Cache.ValkeyURL = getEnv("VALKEY_URL", "") // no required-check; empty => NoopCache
 
@@ -279,14 +294,14 @@ func Load() (*Config, error) {
 	}
 	cfg.Cache.EntitlementTTL = cacheEntitlementTTL
 
-	cfg.RateLimit.IPLimit = getIntEnv("RL_IP_LIMIT", 10)
+	cfg.RateLimit.IPLimit = env.intVal("RL_IP_LIMIT", 10)
 	rlIPWindow, err := time.ParseDuration(getEnv("RL_IP_WINDOW", "60s"))
 	if err != nil {
 		return nil, fmt.Errorf("invalid RL_IP_WINDOW: %w", err)
 	}
 	cfg.RateLimit.IPWindow = rlIPWindow
 
-	cfg.RateLimit.OTPEmailLimit = getIntEnv("RL_OTP_EMAIL_LIMIT", 5)
+	cfg.RateLimit.OTPEmailLimit = env.intVal("RL_OTP_EMAIL_LIMIT", 5)
 	rlOTPEmailWindow, err := time.ParseDuration(getEnv("RL_OTP_EMAIL_WINDOW", "10m"))
 	if err != nil {
 		return nil, fmt.Errorf("invalid RL_OTP_EMAIL_WINDOW: %w", err)
@@ -299,6 +314,11 @@ func Load() (*Config, error) {
 	}
 	cfg.RateLimit.NotifSeenTTL = notifSeenTTL
 
+	// Malformed int/bool values fail boot, matching the duration vars above.
+	if err := env.err(); err != nil {
+		return nil, err
+	}
+
 	return cfg, nil
 }
 
@@ -309,25 +329,47 @@ func getEnv(key, fallback string) string {
 	return fallback
 }
 
-func getBoolEnv(key string, fallback bool) bool {
+// envErrs collects malformed-value errors from the typed env helpers below.
+//
+// These used to swallow parse failures and silently fall back to the default —
+// FREE_SWIPES_PER_DAY=twenty quietly became 20 — while every duration var
+// hard-failed at boot. That inconsistency could mask a misconfiguration in
+// production (GAPS #13). Now every var type fails boot the same way; the
+// collector exists so a single bad value doesn't hide the next one.
+type envErrs struct {
+	errs []error
+}
+
+// err returns the joined parse failures, or nil when everything parsed.
+func (e *envErrs) err() error {
+	return errors.Join(e.errs...)
+}
+
+// boolVal reads a bool env var, recording a boot-failing error when the value
+// is present but unparseable. An unset (or empty) var uses the fallback.
+func (e *envErrs) boolVal(key string, fallback bool) bool {
 	v := os.Getenv(key)
 	if v == "" {
 		return fallback
 	}
 	b, err := strconv.ParseBool(v)
 	if err != nil {
+		e.errs = append(e.errs, fmt.Errorf("invalid %s: %q is not a boolean", key, v))
 		return fallback
 	}
 	return b
 }
 
-func getIntEnv(key string, fallback int) int {
+// intVal reads an int env var, recording a boot-failing error when the value is
+// present but unparseable. An unset (or empty) var uses the fallback.
+func (e *envErrs) intVal(key string, fallback int) int {
 	v := os.Getenv(key)
 	if v == "" {
 		return fallback
 	}
 	i, err := strconv.Atoi(v)
 	if err != nil {
+		e.errs = append(e.errs, fmt.Errorf("invalid %s: %q is not an integer", key, v))
 		return fallback
 	}
 	return i

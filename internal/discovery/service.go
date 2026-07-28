@@ -24,7 +24,12 @@ var (
 	ErrQuotaExceeded   = errors.New("daily swipe quota exceeded")
 	ErrAlreadySwiped   = errors.New("already swiped on this user")
 	ErrSelfSwipe       = errors.New("cannot swipe on yourself")
-	ErrNoActiveBoost   = errors.New("no active boost")
+	// ErrNoActiveBoost is the *status* error: the caller asked about a boost
+	// they do not have. ActivateBoost used to return it for the exact opposite
+	// situation (a boost already running) — see GAPS #11.
+	ErrNoActiveBoost = errors.New("no active boost")
+	// ErrBoostAlreadyActive is returned when a boost is already running.
+	ErrBoostAlreadyActive = errors.New("a boost is already active")
 	ErrPremiumRequired = errors.New("premium subscription required")
 	ErrProfileNotFound = errors.New("user profile not found")
 )
@@ -162,13 +167,13 @@ func (s *Service) GetFeed(ctx context.Context, viewerID uuid.UUID, params FeedPa
 // Interests are sorted before hashing so that order variations produce the same key.
 func feedKey(viewerID uuid.UUID, params FeedParams) string {
 	h := fnv.New32a()
-	fmt.Fprintf(h, "r=%.4f;min=%s;max=%s;c=%s;l=%d;",
+	_, _ = fmt.Fprintf(h, "r=%.4f;min=%s;max=%s;c=%s;l=%d;",
 		params.RadiusKm, intPtrKey(params.MinAge), intPtrKey(params.MaxAge), params.Cursor, params.Limit)
 	interests := make([]string, len(params.Interests))
 	copy(interests, params.Interests)
 	sort.Strings(interests)
 	for _, i := range interests {
-		fmt.Fprintf(h, "i=%s;", i)
+		_, _ = fmt.Fprintf(h, "i=%s;", i)
 	}
 	return fmt.Sprintf("pf:discovery:feed:%s:%x:v1", viewerID.String(), h.Sum32())
 }
@@ -430,7 +435,7 @@ func (s *Service) ActivateBoost(ctx context.Context, userID uuid.UUID, req Boost
 		return err
 	}
 	if existing != nil {
-		return ErrNoActiveBoost
+		return ErrBoostAlreadyActive
 	}
 
 	duration := 15 * time.Minute
@@ -453,11 +458,40 @@ func (s *Service) GetBoostStatus(ctx context.Context, userID uuid.UUID) (*Boost,
 	return s.repo.GetBoost(ctx, userID)
 }
 
-// WhoLikedMe is a stub premium feature.
+// WhoLikedMe returns the users who liked (or superliked) the viewer and whom
+// the viewer has not swiped on yet — i.e. pending inbound likes, not matches.
+//
+// Premium-only: a free viewer gets ErrPremiumRequired, not an empty list, so
+// the client can show the upsell instead of "nobody likes you". Distance is
+// populated the same way as the feed when both sides have coordinates.
 func (s *Service) WhoLikedMe(ctx context.Context, userID uuid.UUID) ([]DiscoveryCard, error) {
-	// Stub: return empty. Real implementation queries mutual-like non-matches.
-	return nil, nil
+	viewer, err := s.userRepo.FindUserByID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, ErrProfileNotFound) {
+			// No profile means no premium subscription to check against, and
+			// the upsell is still the right answer.
+			return nil, ErrPremiumRequired
+		}
+		return nil, err
+	}
+	if !viewer.IsPremium {
+		return nil, ErrPremiumRequired
+	}
+
+	rows, err := s.repo.ListLikedBy(ctx, userID, whoLikedMeLimit)
+	if err != nil {
+		return nil, err
+	}
+
+	cards := make([]DiscoveryCard, 0, len(rows))
+	seen := make(map[uuid.UUID]struct{}, len(rows))
+	appendCandidateCards(&cards, seen, rows, viewer, nil, whoLikedMeLimit)
+	return cards, nil
 }
+
+// whoLikedMeLimit caps the inbound-likes list; the screen is a finite stack,
+// not an infinite feed.
+const whoLikedMeLimit = 50
 
 func calcAge(birthdate *time.Time) int {
 	if birthdate == nil {

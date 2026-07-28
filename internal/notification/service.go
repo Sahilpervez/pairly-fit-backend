@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/pairly/fit-backend/internal/config"
+	"github.com/pairly/fit-backend/internal/domain"
 	"github.com/pairly/fit-backend/internal/platform/cache"
 	"github.com/pairly/fit-backend/internal/push"
 )
@@ -243,7 +244,13 @@ func (s *Service) HandleNewMessageWebhook(ctx context.Context, payload SupabaseM
 			"deeplink":        deeplink,
 			"conversation_id": payload.ConversationID.String(),
 			"message_id":      payload.MessageID.String(),
-			"kind":            payload.Kind,
+			// C2 invariant: Data["kind"] is always the NotificationKind. This
+			// used to carry payload.Kind — the Supabase message subtype
+			// ("text"/"image"/...) — which broke the invariant for chat pushes
+			// only (GAPS #20). The subtype moves to its own key rather than
+			// being dropped, mirroring the booking_kind rename in 9.C/D4.
+			"kind":         string(domain.NotifMessage),
+			"message_kind": payload.Kind,
 		},
 	})
 

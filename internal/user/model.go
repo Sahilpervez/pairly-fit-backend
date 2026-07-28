@@ -6,6 +6,14 @@ import (
 	"github.com/google/uuid"
 )
 
+// Every TableName() below must name a table an up-migration actually creates.
+// Photo/WorkoutTiming/FitnessGoal used to return "user_photos",
+// "user_workout_timings" and "user_fitness_goals", none of which exist — every
+// GORM call routed through them would have failed with "relation does not
+// exist" against a real Postgres (GAPS #19; the fakes in the unit tests never
+// touch SQL, which is why it went unnoticed). model_test.go now pins each name
+// against migrations/*.up.sql.
+
 // Profile maps to the profiles table.
 type Profile struct {
 	UserID        uuid.UUID  `gorm:"type:uuid;primary_key"`
@@ -30,7 +38,7 @@ func (Profile) TableName() string {
 	return "profiles"
 }
 
-// Photo maps to the user_photos table.
+// Photo maps to the photos table.
 type Photo struct {
 	ID        uuid.UUID `gorm:"type:uuid;primary_key;default:gen_random_uuid()"`
 	UserID    uuid.UUID `gorm:"column:user_id;not null"`
@@ -42,7 +50,7 @@ type Photo struct {
 
 // TableName returns the table name for Photo.
 func (Photo) TableName() string {
-	return "user_photos"
+	return "photos"
 }
 
 // UserInterest maps to the user_interests table.
@@ -56,7 +64,7 @@ func (UserInterest) TableName() string {
 	return "user_interests"
 }
 
-// WorkoutTiming maps to the user_workout_timings table.
+// WorkoutTiming maps to the workout_timings table.
 type WorkoutTiming struct {
 	UserID uuid.UUID `gorm:"column:user_id;not null"`
 	Slot   string    `gorm:"not null"`
@@ -64,10 +72,10 @@ type WorkoutTiming struct {
 
 // TableName returns the table name for WorkoutTiming.
 func (WorkoutTiming) TableName() string {
-	return "user_workout_timings"
+	return "workout_timings"
 }
 
-// FitnessGoal maps to the user_fitness_goals table.
+// FitnessGoal maps to the fitness_goals table.
 type FitnessGoal struct {
 	UserID   uuid.UUID `gorm:"column:user_id;not null"`
 	GoalSlug string    `gorm:"column:goal_slug;not null"`
@@ -75,7 +83,7 @@ type FitnessGoal struct {
 
 // TableName returns the table name for FitnessGoal.
 func (FitnessGoal) TableName() string {
-	return "user_fitness_goals"
+	return "fitness_goals"
 }
 
 // Interest maps to the interests seed table.

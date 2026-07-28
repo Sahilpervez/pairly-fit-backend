@@ -3,6 +3,7 @@ package event
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/pairly/fit-backend/internal/platform/httpx"
 )
 
 func newTestRouter(userID uuid.UUID, svc *Service) *gin.Engine {
@@ -36,7 +39,7 @@ func TestListEvents_MineTrue_FiltersToHost(t *testing.T) {
 			return nil, nil
 		},
 	}
-	svc := NewService(repo, "secret")
+	svc := NewService(repo, &fakeMeetups{})
 	r := newTestRouter(userID, svc)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/events?mine=true", nil)
@@ -58,7 +61,7 @@ func TestListEvents_LimitCappedAt50(t *testing.T) {
 			return nil, nil
 		},
 	}
-	svc := NewService(repo, "secret")
+	svc := NewService(repo, &fakeMeetups{})
 	r := newTestRouter(userID, svc)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/events?limit=500", nil)
@@ -88,7 +91,7 @@ func TestListParticipants_EmptyReturns200NotNull(t *testing.T) {
 			return nil, nil
 		},
 	}
-	svc := NewService(repo, "secret")
+	svc := NewService(repo, &fakeMeetups{})
 	r := newTestRouter(userID, svc)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/events/"+uuid.New().String()+"/participants", nil)
@@ -109,19 +112,21 @@ func TestGetMyMeetup_RouteDoesNotShadowCreateMeetup(t *testing.T) {
 	getMyMeetupCalled := false
 	createMeetupCalled := false
 	repo := &fakeEventRepo{
-		getMeetupByEventAndAttendeeFn: func(_ context.Context, _, _ uuid.UUID) (*Meetup, error) {
-			getMyMeetupCalled = true
-			return nil, nil
-		},
 		getEventFn: func(_ context.Context, id uuid.UUID) (*Event, error) {
 			return &Event{ID: id, HostID: userID, Status: "open"}, nil
 		},
-		createMeetupFn: func(_ context.Context, _ *Meetup) error {
+	}
+	meetups := &fakeMeetups{
+		getFn: func(_ context.Context, _, _ uuid.UUID) (MeetupResponse, error) {
+			getMyMeetupCalled = true
+			return MeetupResponse{}, httpx.Coded("meetup_not_found", fmt.Errorf("%w: meetup not found", httpx.ErrNotFound))
+		},
+		createFn: func(_ context.Context, _, _, _ uuid.UUID) (MeetupResponse, error) {
 			createMeetupCalled = true
-			return nil
+			return MeetupResponse{ID: uuid.New()}, nil
 		},
 	}
-	svc := NewService(repo, "secret")
+	svc := NewService(repo, meetups)
 	r := newTestRouter(userID, svc)
 
 	getReq := httptest.NewRequest(http.MethodGet, "/api/v1/events/"+eventID.String()+"/meetups/me", nil)

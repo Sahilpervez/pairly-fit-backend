@@ -28,7 +28,7 @@ func TestUpdateVaultSecret_MissingRow(t *testing.T) {
 
 	db, err := sql.Open("postgres", dbURL)
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	ctx := context.Background()
 	if err := db.PingContext(ctx); err != nil {
@@ -64,7 +64,7 @@ func configureThirdPartyAuthWithBase(
 	if err != nil {
 		return fmt.Errorf("GET third-party-auth: %w", err)
 	}
-	defer getResp.Body.Close()
+	defer func() { _ = getResp.Body.Close() }()
 
 	if getResp.StatusCode != http.StatusOK {
 		return fmt.Errorf("GET third-party-auth: status %d", getResp.StatusCode)
@@ -99,7 +99,7 @@ func configureThirdPartyAuthWithBase(
 	if err != nil {
 		return fmt.Errorf("POST third-party-auth: %w", err)
 	}
-	defer postResp.Body.Close()
+	defer func() { _ = postResp.Body.Close() }()
 
 	postBody, err := io.ReadAll(postResp.Body)
 	if err != nil {

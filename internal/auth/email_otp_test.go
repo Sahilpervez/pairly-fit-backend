@@ -33,6 +33,11 @@ type fakeRepo struct {
 	incrementedIDs []uuid.UUID
 	verifiedEmails []uuid.UUID
 
+	// GAPS #16: which user IDs went through the single-column last_seen_at
+	// update instead of a full-row UpdateUser.
+	touchedLastSeen []uuid.UUID
+	updateUserCalls int
+
 	// C3: reuse-detection call tracking (which revoke path fired).
 	revokeAllUserTokensCalls []uuid.UUID
 	revokeRefreshTokenCalls  []uuid.UUID
@@ -104,7 +109,19 @@ func (r *fakeRepo) FindUserByOAuth(_ context.Context, provider, subject string) 
 }
 
 func (r *fakeRepo) UpdateUser(_ context.Context, u *User) error {
+	r.updateUserCalls++
 	r.addUser(u)
+	return nil
+}
+
+func (r *fakeRepo) TouchLastSeen(_ context.Context, userID uuid.UUID) error {
+	r.touchedLastSeen = append(r.touchedLastSeen, userID)
+	u, ok := r.usersByID[userID]
+	if !ok {
+		return ErrNotFound
+	}
+	now := time.Now()
+	u.LastSeenAt = &now
 	return nil
 }
 
@@ -271,16 +288,21 @@ func (v *fakeFirebaseVerifier) Verify(_ context.Context, _ string) (*FirebaseCla
 // testService — builds a *Service wired with in-memory fakes
 // ---------------------------------------------------------------------------
 
+// testRefreshPepper is the JWT_REFRESH_PEPPER stand-in for tests; refresh-token
+// hashes in fixtures must be built with HashRefreshToken(raw, testRefreshPepper).
+const testRefreshPepper = "test-refresh-pepper-32-chars-long!!"
+
 func testService(repo AuthRepository, emailer *fakeEmailer, fbVerif FirebaseVerifier) *Service {
 	cfg := &config.Config{}
 	cfg.JWT.AccessSecret = "test-secret-32-characters-long!!"
 	cfg.JWT.RefreshTTL = time.Hour
 	cfg.JWT.AccessTTL = 15 * time.Minute
+	cfg.JWT.RefreshPepper = testRefreshPepper
 	cfg.OTP.Length = 6
 	cfg.OTP.TTL = 3 * time.Minute
 	cfg.OTP.MaxAttempts = 5
 	cfg.OTP.ResendCooldown = 30 * time.Second
-	jwtSvc := &JWTService{secret: []byte(cfg.JWT.AccessSecret)}
+	jwtSvc := NewJWTService(cfg)
 	return &Service{
 		repo:    repo,
 		jwt:     jwtSvc,

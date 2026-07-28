@@ -1218,6 +1218,88 @@ const docTemplate = `{
                 }
             }
         },
+        "/bookings/{id}/feedback": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Client-only, one per booking, booking must be completed. Rating 1–5.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "booking"
+                ],
+                "summary": "Leave feedback for a completed booking",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Booking ID (UUID)",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Feedback",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_booking.CreateFeedbackRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "$ref": "#/definitions/internal_booking.FeedbackResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    }
+                }
+            }
+        },
         "/bookings/{id}/meeting-link": {
             "get": {
                 "security": [
@@ -1265,6 +1347,215 @@ const docTemplate = `{
                         "description": "Not Found",
                         "schema": {
                             "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/coaches/me/packages": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Coach-only. Includes unpublished packages.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "coach"
+                ],
+                "summary": "List my own packages",
+                "responses": {
+                    "200": {
+                        "description": "{\"data\": []CoachPackageResponse}",
+                        "schema": {
+                            "type": "object"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "coach"
+                ],
+                "summary": "Create a training package",
+                "parameters": [
+                    {
+                        "description": "Package",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_coach.CreateCoachPackageRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "$ref": "#/definitions/internal_coach.CoachPackageResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/coaches/me/packages/{package_id}": {
+            "delete": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Idempotent — 204 regardless of whether the package existed or was owned by the caller.",
+                "tags": [
+                    "coach"
+                ],
+                "summary": "Delete a training package",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Package ID",
+                        "name": "package_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    }
+                }
+            },
+            "patch": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "404 (not 403) when package_id doesn't exist or isn't owned by the caller.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "coach"
+                ],
+                "summary": "Update a training package",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Package ID",
+                        "name": "package_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Fields to update",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_coach.UpdateCoachPackageRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_coach.CoachPackageResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/coaches/{id}/packages": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Published packages only. Always 200 []; never 404, even for a nonexistent coach id.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "coach"
+                ],
+                "summary": "List a coach's published packages",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Coach ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "{\"data\": []CoachPackageResponse}",
+                        "schema": {
+                            "type": "object"
                         }
                     }
                 }
@@ -1635,6 +1926,35 @@ const docTemplate = `{
             }
         },
         "/discovery/boost": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Returns the active boost (kind, expires_at) or 404 when none is active.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "discovery"
+                ],
+                "summary": "Get my active boost status",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_discovery.BoostStatusResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    }
+                }
+            },
             "post": {
                 "security": [
                     {
@@ -1671,6 +1991,18 @@ const docTemplate = `{
                             "additionalProperties": {
                                 "type": "string"
                             }
+                        }
+                    },
+                    "403": {
+                        "description": "premium_required",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    },
+                    "409": {
+                        "description": "boost_already_active",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
                         }
                     },
                     "422": {
@@ -1812,7 +2144,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Premium feature showing users who liked the current user",
+                "description": "Users who liked or superliked the caller and whom the caller has not swiped on yet. Premium only.",
                 "produces": [
                     "application/json"
                 ],
@@ -1829,6 +2161,12 @@ const docTemplate = `{
                                 "$ref": "#/definitions/internal_discovery.DiscoveryCard"
                             }
                         }
+                    },
+                    "403": {
+                        "description": "premium_required",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
                     }
                 }
             }
@@ -1840,7 +2178,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns events filtered by sport, kind, location, and time range",
+                "description": "Returns events filtered by sport, kind, location, time range, and host",
                 "produces": [
                     "application/json"
                 ],
@@ -1892,8 +2230,20 @@ const docTemplate = `{
                         "in": "query"
                     },
                     {
+                        "type": "string",
+                        "description": "Filter by host user id",
+                        "name": "host_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "Shorthand for host_id=\u003ccaller\u003e",
+                        "name": "mine",
+                        "in": "query"
+                    },
+                    {
                         "type": "integer",
-                        "description": "Number of results",
+                        "description": "Number of results (default 20, max 50)",
                         "name": "limit",
                         "in": "query"
                     },
@@ -1906,12 +2256,9 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "200": {
-                        "description": "OK",
+                        "description": "{\"data\": []EventResponse, \"meta\": {\"limit\": int, \"offset\": int}}",
                         "schema": {
-                            "type": "array",
-                            "items": {
-                                "$ref": "#/definitions/internal_event.EventResponse"
-                            }
+                            "type": "object"
                         }
                     }
                 }
@@ -1982,6 +2329,18 @@ const docTemplate = `{
                         "name": "id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "number",
+                        "description": "Viewer latitude, for distance_km",
+                        "name": "lat",
+                        "in": "query"
+                    },
+                    {
+                        "type": "number",
+                        "description": "Viewer longitude, for distance_km",
+                        "name": "lng",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -2115,11 +2474,91 @@ const docTemplate = `{
                     "201": {
                         "description": "Created",
                         "schema": {
-                            "$ref": "#/definitions/internal_event.Meetup"
+                            "$ref": "#/definitions/internal_event.MeetupResponse"
                         }
                     },
                     "403": {
                         "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/events/{id}/meetups/me": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Attendee-scoped: returns the caller's meetup, or 404 meetup_not_found.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "events"
+                ],
+                "summary": "Get my meetup for an event",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Event ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_event.MeetupResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/events/{id}/participants": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Host sees all statuses; non-host sees only accepted. Empty array, never 404.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "events"
+                ],
+                "summary": "List event participants",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Event ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "{\"data\": []ParticipantResponse}",
+                        "schema": {
+                            "type": "object"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
                         "schema": {
                             "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
                         }
@@ -2361,14 +2800,14 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns a PNG QR code image for the meetup",
+                "description": "Returns {qr_token, qr_expires_at} as JSON. The token is also echoed in the\nX-QR-Token response header for the shipped client, which renders the QR\nclient-side and reads only that header.",
                 "produces": [
-                    "image/png"
+                    "application/json"
                 ],
                 "tags": [
                     "meetups"
                 ],
-                "summary": "Get meetup QR image",
+                "summary": "Get meetup QR payload",
                 "parameters": [
                     {
                         "type": "string",
@@ -2380,9 +2819,9 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "200": {
-                        "description": "PNG image",
+                        "description": "OK",
                         "schema": {
-                            "type": "file"
+                            "$ref": "#/definitions/internal_qr.QRTokenResponse"
                         }
                     },
                     "403": {
@@ -2636,6 +3075,61 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/internal_nutritionist.NutritionistDetailResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/nutritionists/{id}/diet-plans": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Any authed role. Published plans only; content_url is never included. 404 for unknown nutritionist, empty array for none.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "nutritionist"
+                ],
+                "summary": "List a nutritionist's published diet plans",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Nutritionist user ID (UUID)",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/internal_nutritionist.PublicDietPlanResponse"
+                            }
                         }
                     },
                     "400": {
@@ -2990,7 +3484,7 @@ const docTemplate = `{
         },
         "/subscriptions/webhook": {
             "post": {
-                "description": "Receives subscription lifecycle events from the payment provider. Validates the shared-secret signature, then convergently upserts the subscription row. Returns 200 on every successful apply including replays (idempotent, no 409). Bad signature → 400.",
+                "description": "Receives subscription lifecycle events from the payment provider. Verifies\nHMAC-SHA256(raw_body, secret) against the X-Pairly-Signature header, then\nconvergently upserts the subscription row. Returns 200 on every successful\napply including replays (idempotent, no 409). Unconfigured secret → 503.\nMissing/malformed signature or MAC mismatch → 400 (not 401 — the caller is\nunauthenticated by design; 401 would invite a credential retry).",
                 "consumes": [
                     "application/json"
                 ],
@@ -3002,6 +3496,13 @@ const docTemplate = `{
                 ],
                 "summary": "Subscription webhook",
                 "parameters": [
+                    {
+                        "type": "string",
+                        "description": "hex(HMAC-SHA256(body, secret))",
+                        "name": "X-Pairly-Signature",
+                        "in": "header",
+                        "required": true
+                    },
                     {
                         "description": "Webhook payload",
                         "name": "body",
@@ -3031,8 +3532,70 @@ const docTemplate = `{
                             "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
                         }
                     },
-                    "500": {
-                        "description": "Internal Server Error",
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/subscriptions/webhook/revenuecat": {
+            "post": {
+                "description": "Receives RevenueCat subscription lifecycle events. Auth is a constant-time\ncompare of the Authorization header against REVENUECAT_AUTH_HEADER (RevenueCat\ndoes not sign bodies). event.app_user_id is our backend user UUID. Unrecognized\nevent types and unmapped product_ids respond 200 (never retry-provoking).\nUnconfigured header → 503.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "subscription"
+                ],
+                "summary": "RevenueCat webhook",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Static shared secret configured in the RevenueCat dashboard",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "description": "RevenueCat event envelope",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_subscription.RevenueCatWebhookBody"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
                         "schema": {
                             "$ref": "#/definitions/github_com_pairly_fit-backend_internal_platform_httpx.AppError"
                         }
@@ -3507,6 +4070,40 @@ const docTemplate = `{
                 }
             }
         },
+        "internal_booking.CreateFeedbackRequest": {
+            "type": "object",
+            "required": [
+                "rating"
+            ],
+            "properties": {
+                "comment": {
+                    "type": "string",
+                    "maxLength": 500
+                },
+                "rating": {
+                    "type": "integer",
+                    "maximum": 5,
+                    "minimum": 1
+                }
+            }
+        },
+        "internal_booking.FeedbackResponse": {
+            "type": "object",
+            "properties": {
+                "booking_id": {
+                    "type": "string"
+                },
+                "comment": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "rating": {
+                    "type": "integer"
+                }
+            }
+        },
         "internal_booking.MeetingLinkResponse": {
             "type": "object",
             "properties": {
@@ -3554,6 +4151,84 @@ const docTemplate = `{
                 }
             }
         },
+        "internal_coach.CoachPackageResponse": {
+            "type": "object",
+            "properties": {
+                "coach_id": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "is_published": {
+                    "type": "boolean"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "price_cents": {
+                    "type": "integer"
+                },
+                "sessions_per_month": {
+                    "type": "integer"
+                }
+            }
+        },
+        "internal_coach.CreateCoachPackageRequest": {
+            "type": "object",
+            "required": [
+                "name",
+                "sessions_per_month"
+            ],
+            "properties": {
+                "description": {
+                    "type": "string",
+                    "maxLength": 1000
+                },
+                "name": {
+                    "type": "string",
+                    "maxLength": 100
+                },
+                "price_cents": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "sessions_per_month": {
+                    "type": "integer",
+                    "minimum": 1
+                }
+            }
+        },
+        "internal_coach.UpdateCoachPackageRequest": {
+            "type": "object",
+            "properties": {
+                "description": {
+                    "type": "string",
+                    "maxLength": 1000
+                },
+                "is_published": {
+                    "type": "boolean"
+                },
+                "name": {
+                    "type": "string",
+                    "maxLength": 100
+                },
+                "price_cents": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "sessions_per_month": {
+                    "type": "integer",
+                    "minimum": 1
+                }
+            }
+        },
         "internal_discovery.BoostRequest": {
             "type": "object",
             "required": [
@@ -3566,6 +4241,20 @@ const docTemplate = `{
                         "boost",
                         "superboost"
                     ]
+                }
+            }
+        },
+        "internal_discovery.BoostStatusResponse": {
+            "type": "object",
+            "properties": {
+                "expires_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string"
                 }
             }
         },
@@ -3742,31 +4431,28 @@ const docTemplate = `{
                 }
             }
         },
-        "internal_event.Meetup": {
+        "internal_event.MeetupResponse": {
             "type": "object",
             "properties": {
-                "attendeeID": {
+                "attendee_id": {
                     "type": "string"
                 },
-                "createdAt": {
+                "event_id": {
                     "type": "string"
                 },
-                "eventID": {
-                    "type": "string"
-                },
-                "hostID": {
+                "host_id": {
                     "type": "string"
                 },
                 "id": {
                     "type": "string"
                 },
-                "qrexpiresAt": {
+                "qr_expires_at": {
                     "type": "string"
                 },
-                "qrtoken": {
+                "qr_token": {
                     "type": "string"
                 },
-                "verifiedAt": {
+                "verified_at": {
                     "type": "string"
                 }
             }
@@ -4006,6 +4692,32 @@ const docTemplate = `{
                 }
             }
         },
+        "internal_nutritionist.PublicDietPlanResponse": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "is_published": {
+                    "type": "boolean"
+                },
+                "nutritionist_id": {
+                    "type": "string"
+                },
+                "price_cents": {
+                    "type": "integer"
+                },
+                "title": {
+                    "type": "string"
+                }
+            }
+        },
         "internal_nutritionist.UpdateDietPlanRequest": {
             "type": "object",
             "properties": {
@@ -4060,6 +4772,17 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "verified_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_qr.QRTokenResponse": {
+            "type": "object",
+            "properties": {
+                "qr_expires_at": {
+                    "type": "string"
+                },
+                "qr_token": {
                     "type": "string"
                 }
             }
@@ -4133,6 +4856,35 @@ const docTemplate = `{
                 }
             }
         },
+        "internal_subscription.RevenueCatEvent": {
+            "type": "object",
+            "properties": {
+                "app_user_id": {
+                    "type": "string"
+                },
+                "expiration_at_ms": {
+                    "type": "integer"
+                },
+                "id": {
+                    "description": "-\u003e Subscription.ProviderRef, so replays converge",
+                    "type": "string"
+                },
+                "product_id": {
+                    "type": "string"
+                },
+                "type": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_subscription.RevenueCatWebhookBody": {
+            "type": "object",
+            "properties": {
+                "event": {
+                    "$ref": "#/definitions/internal_subscription.RevenueCatEvent"
+                }
+            }
+        },
         "internal_subscription.SubscriptionResponse": {
             "type": "object",
             "properties": {
@@ -4153,16 +4905,12 @@ const docTemplate = `{
         "internal_subscription.WebhookRequest": {
             "type": "object",
             "required": [
-                "signature",
                 "status",
                 "tier",
                 "user_id"
             ],
             "properties": {
                 "provider_ref": {
-                    "type": "string"
-                },
-                "signature": {
                     "type": "string"
                 },
                 "status": {

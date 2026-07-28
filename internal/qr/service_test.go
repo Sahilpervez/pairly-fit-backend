@@ -17,6 +17,22 @@ type fakeQRRepo struct {
 	getMeetupFn          func(ctx context.Context, meetupID uuid.UUID) (*Meetup, error)
 	verifyMeetupFn       func(ctx context.Context, meetupID uuid.UUID) error
 	getEventFn           func(ctx context.Context, eventID uuid.UUID) (*Event, error)
+	createMeetupFn       func(ctx context.Context, m *Meetup) error
+	getByEventAttendeeFn func(ctx context.Context, eventID, attendeeID uuid.UUID) (*Meetup, error)
+}
+
+func (r *fakeQRRepo) CreateMeetup(ctx context.Context, m *Meetup) error {
+	if r.createMeetupFn != nil {
+		return r.createMeetupFn(ctx, m)
+	}
+	return nil
+}
+
+func (r *fakeQRRepo) GetMeetupByEventAndAttendee(ctx context.Context, eventID, attendeeID uuid.UUID) (*Meetup, error) {
+	if r.getByEventAttendeeFn != nil {
+		return r.getByEventAttendeeFn(ctx, eventID, attendeeID)
+	}
+	return nil, nil
 }
 
 func (r *fakeQRRepo) GetMeetupByQRToken(ctx context.Context, token string) (*Meetup, error) {
@@ -94,16 +110,29 @@ func TestGetQRPayload_MeetupNotFound_ReturnsErrMeetupNotFound(t *testing.T) {
 	require.ErrorIs(t, err, ErrMeetupNotFound)
 }
 
+// issuedMeetup builds a meetup carrying a token this secret really issued for
+// it, so the VerifyQR MAC re-derivation accepts it.
+func issuedMeetup(t *testing.T, secret string, hostID uuid.UUID, expiresAt time.Time) *Meetup {
+	t.Helper()
+	eventID, attendeeID := uuid.New(), uuid.New()
+	token, err := generateQRToken(secret, eventID, attendeeID, expiresAt)
+	require.NoError(t, err)
+	return &Meetup{
+		ID:          uuid.New(),
+		EventID:     eventID,
+		HostID:      hostID,
+		AttendeeID:  attendeeID,
+		QRToken:     token,
+		QRExpiresAt: expiresAt,
+	}
+}
+
 // --- VerifyQR tests ----------------------------------------------------------
 
 func TestVerifyQR_Success(t *testing.T) {
 	hostID := uuid.New()
-	meetupID := uuid.New()
-	m := &Meetup{
-		ID:          meetupID,
-		HostID:      hostID,
-		QRExpiresAt: time.Now().Add(time.Hour),
-	}
+	m := issuedMeetup(t, "secret", hostID, time.Now().Add(time.Hour))
+	meetupID := m.ID
 
 	var verifiedID uuid.UUID
 	repo := &fakeQRRepo{
@@ -124,7 +153,7 @@ func TestVerifyQR_Success(t *testing.T) {
 }
 
 func TestVerifyQR_NotHost_ReturnsErrNotHost(t *testing.T) {
-	m := &Meetup{ID: uuid.New(), HostID: uuid.New(), QRExpiresAt: time.Now().Add(time.Hour)}
+	m := issuedMeetup(t, "secret", uuid.New(), time.Now().Add(time.Hour))
 	repo := &fakeQRRepo{
 		getMeetupByQRTokenFn: func(_ context.Context, _ string) (*Meetup, error) {
 			return m, nil
@@ -138,7 +167,7 @@ func TestVerifyQR_NotHost_ReturnsErrNotHost(t *testing.T) {
 
 func TestVerifyQR_Expired_ReturnsErrQRExpired(t *testing.T) {
 	hostID := uuid.New()
-	m := &Meetup{ID: uuid.New(), HostID: hostID, QRExpiresAt: time.Now().Add(-time.Hour)}
+	m := issuedMeetup(t, "secret", hostID, time.Now().Add(-time.Hour))
 	repo := &fakeQRRepo{
 		getMeetupByQRTokenFn: func(_ context.Context, _ string) (*Meetup, error) {
 			return m, nil
@@ -153,7 +182,8 @@ func TestVerifyQR_Expired_ReturnsErrQRExpired(t *testing.T) {
 func TestVerifyQR_AlreadyVerified_ReturnsErrAlreadyVerified(t *testing.T) {
 	hostID := uuid.New()
 	verifiedAt := time.Now()
-	m := &Meetup{ID: uuid.New(), HostID: hostID, QRExpiresAt: time.Now().Add(time.Hour), VerifiedAt: &verifiedAt}
+	m := issuedMeetup(t, "secret", hostID, time.Now().Add(time.Hour))
+	m.VerifiedAt = &verifiedAt
 	repo := &fakeQRRepo{
 		getMeetupByQRTokenFn: func(_ context.Context, _ string) (*Meetup, error) {
 			return m, nil
